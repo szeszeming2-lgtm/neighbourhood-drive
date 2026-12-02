@@ -1,0 +1,768 @@
+// Game runtime: renderer, world, vehicle, cameras, loop and the API used by the UI.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { World } from '../world/world.js';
+import { Environment, WEATHER, sunTimes } from '../env/environment.js';
+import { buildCar, VEHICLES, drawCluster } from '../vehicle/carmodels.js';
+import { Vehicle } from '../vehicle/physics.js';
+import { CarAudio } from '../vehicle/audio.js';
+import { Traffic } from '../sim/traffic.js';
+import { Pedestrians } from '../sim/peds.js';
+import { Input } from './input.js';
+import { drawMap } from './minimap.js';
+import { QUALITY } from './quality.js';
+import { setMaxAnisotropy } from '../world/textures.js';
+import { terrainGlobals } from '../world/terrain.js';
+import { clamp, lerp, wrapAngle } from '../util.js';
+
+export const CAMERAS = ['chase', 'far', 'cockpit', 'hood'];
+const CAM_LABEL = { chase: 'Chase camera', far: 'Far chase camera', cockpit: 'Driver view', hood: 'Bonnet camera' };
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+export class Game {
+  constructor(container, opts) {
+    this.container = container;
+    this.opts = opts; // {quality, vehicle, color, settings}
+    this.qKey = opts.quality;
+    this.q = { ...QUALITY[opts.quality] };
+    this.settings = { traffic: 1, peds: true, units: 'auto', terrain: true, fillHouses: true, season: 'summer', volume: 0.8, ...opts.settings };
+    this.paused = true;
+    this.started = false;
+    this.listeners = new Map();
+    this.camMode = 'chase';
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.lookIdle = 0;
+    this.dataView = false;
+    this.headlightsMode = 'auto';
+    this.time = 0;
+    this.fpsAcc = 0;
+    this.fpsN = 0;
+    this.fps = 60;
+    this.shake = 0;
+    this.hudT = 0;
+    this.mapT = 0;
+    this.toast = null;
+    this.initRenderer();
+  }
+  on(ev, fn) {
+    if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
+    this.listeners.get(ev).add(fn);
+    return () => this.listeners.get(ev).delete(fn);
+  }
+  emit(ev, data) {
+    const s = this.listeners.get(ev);
+    if (s) for (const fn of s) fn(data);
+  }
+
+  initRenderer() {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'game-canvas';
+    this.container.appendChild(canvas);
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: this.q.antialias && !this.q.bloom, powerPreference: 'high-performance', stencil: false });
+    } catch (e) {
+      const err = new Error('Your browser could not start 3D graphics (WebGL). Try another browser or turn on hardware acceleration.');
+      err.code = 'webgl';
+      throw err;
+    }
+    this.renderer = renderer;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.65;
+    renderer.shadowMap.enabled = this.q.shadowSize > 0;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    setMaxAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+    this.pr = Math.min(window.devicePixelRatio * this.q.pixelRatio, this.q.maxPR);
+    renderer.setPixelRatio(this.pr);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.08, 6000);
+    this.scene.add(this.camera);
+    this.resize = () => {
+      const w = this.container.clientWidth || window.innerWidth, h = this.container.clientHeight || window.innerHeight;
+      renderer.setSize(w, h, false);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      if (this.composer) {
+        this.composer.setPixelRatio(this.pr);
+        this.composer.setSize(w, h);
+      }
+    };
+    this.ro = new ResizeObserver(this.resize);
+    this.ro.observe(this.container);
+    window.addEventListener('orientationchange', this.resize);
+    this.resize();
+    this.setupComposer();
+    // free-look on the canvas
+    let drag = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      this.lookYaw = clamp(this.lookYaw - dx * 0.006, -Math.PI, Math.PI);
+      this.lookPitch = clamp(this.lookPitch - dy * 0.004, -0.5, 0.6);
+      this.lookIdle = 0;
+    });
+    const end = (e) => { if (drag && drag.id === e.pointerId) drag = null; };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      if (this.disposed) return;
+      this.emit('error', { message: 'The graphics driver reset. Reload the page to keep driving.', code: 'context' });
+    });
+    this.canvas = canvas;
+  }
+  setupComposer() {
+    if (this.composer) { this.composer.dispose?.(); this.composer = null; }
+    if (!this.q.bloom) return;
+    const size = this.renderer.getSize(new THREE.Vector2());
+    const rt = new THREE.WebGLRenderTarget(size.x * this.pr, size.y * this.pr, { type: THREE.HalfFloatType, samples: this.q.antialias ? 4 : 0 });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.setPixelRatio(this.pr);
+    this.composer.setSize(size.x, size.y);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.22, 0.45, 0.9);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+  }
+
+  // ---------- loading ----------
+  async load(place, onStatus, signal) {
+    this.place = place;
+    this.world = new World({ place, quality: this.q, settings: this.settings, onStatus: (s) => this.onWorldStatus(s, onStatus) });
+    this.scene.add(this.world.group);
+    this.env = new Environment(this.renderer, this.scene, this.q, place.lat, place.lon);
+    const st = this.settings.startHour ?? 10.5;
+    const sun = sunTimes(place.lat, this.env.doy);
+    const hour = st === 'morning' ? sun.rise + 1.2 : st === 'golden' ? sun.set - 0.75 : st === 'night' ? Math.min(23.5, sun.set + 3) : st === 'day' ? 11.5 : +st || 10.5;
+    this.env.setTime(hour);
+    this.env.cycle = this.settings.cycle !== false;
+    this.env.setWeather(this.settings.weather || 'clear', true);
+    terrainGlobals.uDry.value = this.settings.season === 'autumn' ? 0.45 : 0.15;
+    await this.world.loadInitial(signal);
+    onStatus({ step: 'car', detail: 'Preparing your car…' });
+    this.input = new Input();
+    this.audio = new CarAudio();
+    this.audio.volume = this.settings.volume;
+    this.setVehicle(this.opts.vehicle, this.opts.color, true);
+    const sp = this.world.findSpawn(0, 0);
+    if (!sp) throw Object.assign(new Error('Could not find a road to start on.'), { code: 'noroads' });
+    this.spawn = sp;
+    this.placeCar(sp.x, sp.z, sp.heading);
+    this.traffic = new Traffic(this.world, this.scene, Math.round(this.q.traffic * this.settings.traffic));
+    this.peds = new Pedestrians(this.world, this.scene, this.settings.peds ? this.q.peds : 0);
+    this.setupHeadlights();
+    // warm up a few frames so shaders compile before the reveal
+    this.camMode = 'chase';
+    this.updateCamera(1 / 60, true);
+    this.env.update(0.016, this.camera, this.veh.pos);
+    this.renderer.compile(this.scene, this.camera);
+    this.loopStarted = true;
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+    onStatus({ step: 'done', detail: 'Ready' });
+    return this.world.stats;
+  }
+  onWorldStatus(s, onStatus) {
+    if (s.toast) this.showToast(s.toast);
+    if (s.streaming !== undefined) this.emit('streaming', s.streaming);
+    if (s.step) onStatus?.(s);
+  }
+  showToast(text, ms = 3500) {
+    this.toast = { text, until: performance.now() + ms };
+    this.emit('toast', text);
+  }
+
+  setVehicle(key, color, initial = false) {
+    const prev = this.veh;
+    if (this.car) {
+      this.scene.remove(this.car.group);
+      this.car.paint.dispose();
+    }
+    this.vKey = key;
+    this.color = color || VEHICLES[key].color;
+    const spec = VEHICLES[key];
+    this.car = buildCar(key, { interior: true, color: this.color, leftHand: this.world.rules.leftHand });
+    this.car.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+    this.scene.add(this.car.group);
+    this.veh = new Vehicle(spec);
+    if (prev && !initial) {
+      const o = prev.origin(new THREE.Vector3());
+      this.veh.reset(o.x, this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h, o.z, prev.heading());
+    }
+    this.audio?.setSpec(spec);
+    if (this.started) this.audio.start(spec);
+    // rear-view mirror
+    if (this.q.mirror && this.car.cockpit) {
+      if (!this.mirrorRT) {
+        this.mirrorRT = new THREE.WebGLRenderTarget(320, 96);
+        this.mirrorCam = new THREE.PerspectiveCamera(32, 320 / 96, 0.3, 600);
+      }
+      const m = this.car.cockpit.mirror;
+      this.mirrorRT.texture.colorSpace = THREE.SRGBColorSpace;
+      m.material = new THREE.MeshBasicMaterial({ map: this.mirrorRT.texture, toneMapped: false });
+      m.material.map.wrapS = THREE.RepeatWrapping;
+      m.material.map.repeat.x = -1;
+      m.material.map.offset.x = 1;
+    }
+    if (this.headL) this.attachHeadlights();
+    this.emit('vehicle', { key, color: this.color });
+  }
+  setColor(color) {
+    this.color = color;
+    this.car.paint.color.set(color);
+    this.emit('vehicle', { key: this.vKey, color });
+  }
+  placeCar(x, z, heading) {
+    const h = this.world.surfaceAt(x, z, 1e6, {}).h;
+    this.veh.reset(x, h, z, heading);
+    this.camInit = false;
+  }
+  setupHeadlights() {
+    this.headL = [];
+    for (let i = 0; i < 2; i++) {
+      const l = new THREE.SpotLight(0xfff1d8, 0, 75, 0.48, 0.55, 1.4);
+      l.castShadow = false;
+      this.scene.add(l, l.target);
+      this.headL.push(l);
+    }
+    this.attachHeadlights();
+  }
+  attachHeadlights() {
+    const s = this.veh.spec;
+    this.headLocal = [new THREE.Vector3(s.W * 0.33, s.H * 0.45, s.L / 2), new THREE.Vector3(-s.W * 0.33, s.H * 0.45, s.L / 2)];
+  }
+
+  // ---------- control API ----------
+  start() {
+    this.started = true;
+    this.paused = false;
+    this.audio.start(this.veh.spec);
+    this.emit('paused', false);
+  }
+  setPaused(p) {
+    if (!this.started) return;
+    this.paused = p;
+    if (p) this.audio.suspend();
+    else this.audio.resume();
+    this.emit('paused', p);
+  }
+  cycleCamera() {
+    const i = CAMERAS.indexOf(this.camMode);
+    this.setCamera(CAMERAS[(i + 1) % CAMERAS.length]);
+  }
+  setCamera(m) {
+    this.camMode = m;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.camInit = false;
+    this.showToast(CAM_LABEL[m], 1400);
+    this.emit('camera', m);
+  }
+  setWeather(k) {
+    this.env.setWeather(k);
+    this.world.wet = WEATHER[k].wet > 0.5;
+    this.emit('env', this.envState());
+  }
+  setTime(h) {
+    this.env.setTime(h);
+    this.emit('env', this.envState());
+  }
+  setCycle(on) {
+    this.env.cycle = on;
+    this.emit('env', this.envState());
+  }
+  envState() {
+    return { hours: this.env.hours, weather: this.env.weatherKey, cycle: this.env.cycle };
+  }
+  setTrafficDensity(k) {
+    this.settings.traffic = k;
+    this.traffic.setMax(Math.round(this.q.traffic * k));
+  }
+  setPeds(on) {
+    this.settings.peds = on;
+    this.peds.setMax(on ? this.q.peds : 0);
+    if (!on) this.peds.clear();
+  }
+  setVolume(v) {
+    this.settings.volume = v;
+    this.audio.setVolume(v);
+  }
+  setQuality(key) {
+    const nq = QUALITY[key];
+    this.qKey = key;
+    // runtime-adjustable parts
+    Object.assign(this.q, { pixelRatio: nq.pixelRatio, maxPR: nq.maxPR, minPR: nq.minPR, viewDist: nq.viewDist, fogDensity: nq.fogDensity, traffic: nq.traffic, peds: nq.peds, bloom: nq.bloom });
+    this.pr = Math.min(window.devicePixelRatio * nq.pixelRatio, nq.maxPR);
+    this.renderer.setPixelRatio(this.pr);
+    this.renderer.shadowMap.enabled = nq.shadowSize > 0;
+    const sun = this.env.sun;
+    sun.castShadow = nq.shadowSize > 0;
+    if (sun.castShadow) {
+      sun.shadow.mapSize.set(nq.shadowSize, nq.shadowSize);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    this.scene.traverse((o) => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => (m.needsUpdate = true)); });
+    this.setupComposer();
+    this.resize();
+    this.traffic.setMax(Math.round(nq.traffic * this.settings.traffic));
+    this.peds.setMax(this.settings.peds ? nq.peds : 0);
+    this.emit('quality', key);
+  }
+  resetCar() {
+    const o = this.veh.origin(new THREE.Vector3());
+    const s = this.world.snapToRoad(o.x, o.z);
+    if (!s) return;
+    // keep roughly the current heading direction along the road
+    let h = s.heading;
+    if (Math.abs(wrapAngle(h - this.veh.heading())) > Math.PI / 2) h += Math.PI;
+    const x = s.x, z = s.z;
+    if (Math.abs(wrapAngle(s.heading - h)) > 0.1) {
+      // driving the other way: move to the other lane side
+      const sp = this.world.snapToRoad(x, z);
+      void sp;
+    }
+    this.placeCar(x, z, h);
+    this.showToast('Car reset onto the road', 1600);
+  }
+  teleport(x, z) {
+    const s = this.world.snapToRoad(x, z);
+    if (!s) return false;
+    this.placeCar(s.x, s.z, s.heading);
+    this.traffic.clear();
+    this.peds.clear();
+    return true;
+  }
+  toggleHeadlights() {
+    const order = ['auto', 'on', 'off'];
+    this.headlightsMode = order[(order.indexOf(this.headlightsMode) + 1) % 3];
+    this.showToast(`Headlights: ${this.headlightsMode}`, 1400);
+  }
+  setDataView(on) {
+    this.dataView = on;
+    terrainGlobals.uDataView.value = on ? 1 : 0;
+    if (!this.dataMats) {
+      this.dataMats = {
+        real: new THREE.MeshLambertMaterial({ color: 0x3b82f6 }),
+        gen: new THREE.MeshLambertMaterial({ color: 0xf59e0b }),
+        mixed: new THREE.MeshLambertMaterial({ color: 0xf59e0b }),
+      };
+    }
+    const apply = (root) => {
+      root.traverse((o) => {
+        if (!(o.isMesh || o.isInstancedMesh) || o.name === 'terrain') return;
+        let cat = o.userData.dataCat;
+        if (!cat) {
+          let p = o.parent;
+          while (p && !cat) { cat = p.userData.dataCat; p = p.parent; }
+        }
+        if (!cat && (root === this.traffic.group || root === this.peds.group)) cat = 'gen';
+        if (!cat) return;
+        if (on) {
+          if (!o.userData.origMat) o.userData.origMat = o.material;
+          o.material = this.dataMats[cat];
+        } else if (o.userData.origMat) {
+          o.material = o.userData.origMat;
+          delete o.userData.origMat;
+        }
+      });
+    };
+    apply(this.world.group);
+    this.emit('dataview', on);
+  }
+
+  // ---------- loop ----------
+  frame = (now) => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.frame);
+    let dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    this.fpsAcc += dt;
+    this.fpsN++;
+    if (this.fpsAcc > 1) {
+      this.fps = this.fpsN / this.fpsAcc;
+      this.fpsAcc = 0;
+      this.fpsN = 0;
+      this.adaptResolution();
+    }
+    const live = this.started && !this.paused;
+    if (live) this.simulate(dt);
+    else if (!this.started) this.cinematic(dt);
+    this.updateCamera(dt, false);
+    this.env.update(live || !this.started ? dt : 0, this.camera, this.veh.pos);
+    this.updateLights(dt);
+    if (this.dataView) this.setDataViewNewTiles();
+    this.render();
+    this.hudT -= dt;
+    if (this.hudT <= 0) {
+      this.hudT = 0.1;
+      this.emit('hud', this.hudState());
+    }
+    this.mapT -= dt;
+    if (this.mapT <= 0 && this.minimapCanvas) {
+      this.mapT = 1 / 15;
+      this.drawMinimap();
+    }
+  };
+  simulate(dt) {
+    const inp = this.input.poll(dt);
+    for (const a of this.input.take()) {
+      if (a === 'camera') this.cycleCamera();
+      else if (a === 'pause') this.emit('request-pause');
+      else if (a === 'reset') this.resetCar();
+      else if (a === 'map') this.emit('request-map');
+      else if (a === 'lights') this.toggleHeadlights();
+      else if (a === 'data') this.setDataView(!this.dataView);
+    }
+    this.time += dt;
+    this.world.time = this.time;
+    // fixed-step physics
+    this.acc = (this.acc || 0) + dt;
+    const h = 1 / 120;
+    let n = 0;
+    const W = this.world;
+    const phys = { surfaceAt: W.surfaceAt, heightAt: W.heightAt, collide: (v) => W.collide(v), wet: W.wet };
+    while (this.acc >= h && n < 10) {
+      this.veh.step(h, inp, phys);
+      this.acc -= h;
+      n++;
+    }
+    if (n === 10) this.acc = 0;
+    const v = this.veh;
+    if (v.impact > 1.5) {
+      this.audio.impact(v.impact);
+      this.shake = Math.min(1, v.impact / 8);
+      if (navigator.vibrate && v.impact > 4) navigator.vibrate(40);
+    }
+    v.impact = 0;
+    if (v.upsideT > 2.5) {
+      this.resetCar();
+      v.upsideT = 0;
+    }
+    // world systems
+    const o = v.origin(new THREE.Vector3());
+    const player = { x: o.x, z: o.z, speed: v.speed, L: v.spec.L, W: v.spec.W, yaw: v.heading() };
+    this.player = player;
+    this.traffic.update(dt, player, this.time, this.env.lampOn || 0);
+    this.peds.update(dt, player, this.env.night);
+    this.streamT = (this.streamT || 0) - dt;
+    if (this.streamT <= 0) {
+      this.streamT = 0.5;
+      W.update(o.x, o.z, this.camera.position.x, this.camera.position.z, this.q.viewDist);
+      this.env.placeLampLights(W.lampsNear(this.camera.position.x, this.camera.position.z, this.env.lampLights.length));
+    }
+    this.sigT = (this.sigT || 0) - dt;
+    if (this.sigT <= 0) {
+      this.sigT = 0.25;
+      W.updateSignals(this.time);
+    }
+    this.audio.update({
+      rpm: v.rpm, throttle: v.throttle, speed: v.speed, slip: v.tyreSlip || 0, interior: this.camMode === 'cockpit',
+      horn: inp.horn, rain: this.env.w.rain, paused: false, surface: v.wheels[0].surf,
+    });
+    this.syncCar(dt, inp);
+  }
+  cinematic(dt) {
+    // slow orbit around the car before driving starts; keep streaming nearby areas meanwhile
+    this.cineT = (this.cineT || 0) + dt;
+    this.syncCar(dt, { steer: 0 });
+    this.streamT = (this.streamT || 0) - dt;
+    if (this.streamT <= 0) {
+      this.streamT = 0.5;
+      const o = this.veh.origin(new THREE.Vector3());
+      this.world.update(o.x, o.z, this.camera.position.x, this.camera.position.z, this.q.viewDist);
+    }
+  }
+  syncCar(dt, inp) {
+    const v = this.veh, c = this.car;
+    const o = v.origin(new THREE.Vector3());
+    c.group.position.copy(o);
+    c.group.quaternion.copy(v.q);
+    for (let i = 0; i < 4; i++) {
+      const w = v.wheels[i], vw = c.wheels.find((x) => x.front === w.front && x.side === w.side);
+      const travel = w.contact ? w.comp - w.sag : -0.08;
+      vw.pivot.position.y = vw.baseY + clamp(travel, -0.12, v.spec.susp.travel);
+      vw.pivot.rotation.y = w.steer;
+      vw.spin.rotation.x = w.spin;
+    }
+    if (c.cockpit) {
+      c.cockpit.wheel.rotation.z = (inp.steer || 0) * 2.4;
+      this.clusterT = (this.clusterT || 0) - dt;
+      if (this.clusterT <= 0 && this.camMode === 'cockpit') {
+        this.clusterT = 1 / 12;
+        const imp = this.world.units === 'mph';
+        const sp = Math.abs(v.speed) * (imp ? 2.237 : 3.6);
+        drawCluster(c.cockpit.cluster, sp, imp ? 'mph' : 'km/h', v.rpm / 1000, v.spec.redline / 1000, this.gearLabel());
+      }
+    }
+    // lights
+    const L = c.lights;
+    const night = this.env.lampOn || 0;
+    const headOn = this.headlightsMode === 'on' || (this.headlightsMode === 'auto' && (night > 0.3 || this.env.w.dark > 0.5));
+    this.headOn = headOn;
+    L.head.emissiveIntensity = headOn ? 6 : 0.2;
+    L.tail.emissiveIntensity = (v.brakeLight ? 4 : 0.2) + (headOn ? 1.2 : 0);
+    L.rev.emissiveIntensity = v.reverse && Math.abs(v.speed) < 15 ? 3 : 0;
+    L.indL.emissiveIntensity = 0;
+    L.indR.emissiveIntensity = 0;
+  }
+  updateLights() {
+    if (!this.headL) return;
+    const v = this.veh;
+    const o = v.origin(new THREE.Vector3());
+    const fwd = v.forward(new THREE.Vector3());
+    for (let i = 0; i < 2; i++) {
+      const l = this.headL[i];
+      const p = this.headLocal[i].clone().applyQuaternion(v.q).add(o);
+      l.position.copy(p);
+      l.target.position.copy(p).addScaledVector(fwd, 20).add(new THREE.Vector3(0, -1.2, 0));
+      l.target.updateMatrixWorld();
+      l.intensity = this.headOn ? 55 : 0;
+    }
+  }
+  gearLabel() {
+    const v = this.veh;
+    if (v.reverse) return 'R';
+    if (Math.abs(v.speed) < 0.3 && v.throttle < 0.05) return 'D';
+    return 'D' + v.gear;
+  }
+  updateCamera(dt, snap) {
+    const v = this.veh, cam = this.camera, s = v.spec;
+    if (!v) return;
+    const o = v.origin(new THREE.Vector3());
+    const fwd = v.forward(new THREE.Vector3());
+    const up = v.up(new THREE.Vector3());
+    if (!this.lookIdle) this.lookIdle = 0;
+    this.lookIdle += dt;
+    if (this.lookIdle > 1.6) {
+      this.lookYaw *= 1 - Math.min(1, dt * 3);
+      this.lookPitch *= 1 - Math.min(1, dt * 3);
+    }
+    const speed = Math.abs(v.speed);
+    let fov = 62;
+    if (this.debugCam) {
+      cam.position.copy(this.debugCam.pos);
+      cam.lookAt(this.debugCam.target);
+      cam.fov = this.debugCam.fov || 60;
+      cam.updateProjectionMatrix();
+      return;
+    }
+    if (!this.started) {
+      const a = (this.cineT || 0) * 0.12 + v.heading() + Math.PI + 0.7;
+      let r = s.L * 1.3 + 2.5;
+      const tgt = o.clone().add(new THREE.Vector3(0, s.H * 0.5, 0));
+      const bx = o.x + Math.sin(a) * r, bz = o.z + Math.cos(a) * r;
+      const blk = this.world.cameraBlock(o.x, o.z, bx, bz);
+      if (blk < 1) r *= Math.max(0.35, blk - 0.1);
+      cam.position.set(o.x + Math.sin(a) * r, o.y + 3.2, o.z + Math.cos(a) * r);
+      const g = this.world.surfaceAt(cam.position.x, cam.position.z, cam.position.y + 5, {}).h;
+      cam.position.y = Math.max(cam.position.y, g + 0.8);
+      cam.lookAt(tgt);
+      cam.fov = 50;
+      cam.updateProjectionMatrix();
+      this.car.cockpit && (this.car.cockpit.group.visible = true);
+      return;
+    }
+    const inside = this.camMode === 'cockpit' || this.camMode === 'hood';
+    if (this.car.cockpit) this.car.cockpit.group.visible = true;
+    if (this.camMode === 'cockpit' || this.camMode === 'hood') {
+      const eye = this.camMode === 'cockpit' ? this.car.cockpit.eye.clone() : new THREE.Vector3(0, s.H * 0.72, s.L * 0.2);
+      // head movement from accelerations
+      const acc = this.prevVel ? v.vel.clone().sub(this.prevVel).divideScalar(Math.max(dt, 1e-3)) : new THREE.Vector3();
+      this.prevVel = v.vel.clone();
+      const qi = v.q.clone().invert();
+      const al = acc.applyQuaternion(qi);
+      this.headOff = this.headOff || new THREE.Vector3();
+      this.headOff.lerp(new THREE.Vector3(clamp(al.x * 0.004, -0.04, 0.04), clamp(-al.y * 0.002, -0.03, 0.03), clamp(-al.z * 0.005, -0.05, 0.05)), Math.min(1, dt * 6));
+      eye.add(this.headOff);
+      cam.position.copy(eye.applyQuaternion(v.q).add(o));
+      const q = v.q.clone();
+      q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(this.lookPitch - (this.camMode === 'hood' ? 0.03 : 0.07), Math.PI + this.lookYaw, 0, 'YXZ')));
+      cam.quaternion.copy(q);
+      fov = this.camMode === 'cockpit' ? 68 : 66;
+    } else {
+      const far = this.camMode === 'far';
+      const dist = (far ? 10.5 : 6.4) * (0.75 + s.L / 19);
+      const height = (far ? 3.8 : 2.15) + s.H * 0.35;
+      // yaw follows car heading with lag
+      const hYaw = Math.atan2(fwd.x, fwd.z);
+      if (this.camYaw === undefined || !this.camInit || snap) this.camYaw = hYaw;
+      this.camYaw += wrapAngle(hYaw - this.camYaw) * Math.min(1, dt * (2.2 + speed * 0.08));
+      const yaw = this.camYaw + this.lookYaw;
+      const target = o.clone().add(new THREE.Vector3(0, s.H * 0.72 + 0.2, 0));
+      let want = target.clone().add(new THREE.Vector3(-Math.sin(yaw) * dist, height - 0.4 + this.lookPitch * 4, -Math.cos(yaw) * dist));
+      // keep the camera out of buildings
+      const t = this.world.cameraBlock(target.x, target.z, want.x, want.z);
+      if (t < 1) {
+        const k = Math.max(0.15, t - 0.08);
+        want = target.clone().lerp(want, k);
+        want.y += (1 - k) * 1.2;
+      }
+      if (!this.camInit || snap) {
+        this.camPos = want.clone();
+        this.camInit = true;
+      }
+      const stiff = 1 - Math.exp(-dt * (far ? 5 : 7.5));
+      this.camPos.lerp(want, stiff);
+      const g = this.world.surfaceAt(this.camPos.x, this.camPos.z, this.camPos.y + 3, {}).h;
+      if (this.camPos.y < g + 0.6) this.camPos.y = g + 0.6;
+      cam.position.copy(this.camPos);
+      const look = target.clone().addScaledVector(fwd, far ? 3 : 2.2);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(look);
+      fov = 60 + clamp(speed * 0.35, 0, 14);
+    }
+    void up;
+    if (this.shake > 0.01) {
+      cam.position.x += (Math.random() - 0.5) * this.shake * 0.15;
+      cam.position.y += (Math.random() - 0.5) * this.shake * 0.15;
+      this.shake *= Math.exp(-dt * 6);
+    }
+    cam.near = inside ? 0.05 : 0.15;
+    if (Math.abs(cam.fov - fov) > 0.05 || cam.near !== this.lastNear) {
+      cam.fov += (fov - cam.fov) * Math.min(1, dt * 4);
+      this.lastNear = cam.near;
+      cam.updateProjectionMatrix();
+    }
+    cam.far = this.q.viewDist * 1.5 + 2000;
+  }
+  render() {
+    const r = this.renderer;
+    // rear-view mirror (driver view only)
+    if (this.mirrorRT && this.camMode === 'cockpit' && this.started) {
+      this.mirrorFrame = ((this.mirrorFrame || 0) + 1) % 3;
+      if (this.mirrorFrame === 0) {
+        const v = this.veh;
+        const o = v.origin(new THREE.Vector3());
+        const eye = this.car.cockpit.eye.clone().add(new THREE.Vector3(0, 0.12, 0.3)).applyQuaternion(v.q).add(o);
+        this.mirrorCam.position.copy(eye);
+        const back = v.forward(new THREE.Vector3()).negate();
+        this.mirrorCam.lookAt(eye.clone().add(back).add(new THREE.Vector3(0, -0.04, 0)));
+        const vis = this.car.group.visible;
+        this.car.group.visible = false;
+        r.setRenderTarget(this.mirrorRT);
+        r.render(this.scene, this.mirrorCam);
+        r.setRenderTarget(null);
+        this.car.group.visible = vis;
+      }
+    }
+    if (this.composer && this.q.bloom) {
+      this.bloom.strength = 0.18 + (this.env.night || 0) * 0.5;
+      this.composer.render();
+    } else r.render(this.scene, this.camera);
+  }
+  adaptResolution() {
+    const target = this.q.pixelRatio * window.devicePixelRatio;
+    const maxPR = Math.min(target, this.q.maxPR);
+    let pr = this.pr;
+    if (this.fps < 40 && pr > this.q.minPR) pr = Math.max(this.q.minPR, pr * 0.88);
+    else if (this.fps > 57 && pr < maxPR) pr = Math.min(maxPR, pr * 1.06);
+    if (Math.abs(pr - this.pr) > 0.01) {
+      this.pr = pr;
+      this.renderer.setPixelRatio(pr);
+      this.resize();
+    }
+  }
+  setDataViewNewTiles() {
+    // apply data colours to tiles that streamed in while data view is on
+    for (const t of this.world.tiles.values()) {
+      if (t.built && t.group && !t.group.userData.dataApplied) {
+        t.group.userData.dataApplied = true;
+        t.group.traverse((o) => {
+          if (!(o.isMesh || o.isInstancedMesh) || o.name === 'terrain' || o.userData.origMat) return;
+          let cat = o.userData.dataCat, p = o.parent;
+          while (!cat && p) { cat = p.userData.dataCat; p = p.parent; }
+          if (!cat) return;
+          o.userData.origMat = o.material;
+          o.material = this.dataMats[cat];
+        });
+      }
+    }
+  }
+
+  // ---------- HUD / map ----------
+  hudState() {
+    const v = this.veh;
+    if (!v) return {};
+    const o = v.origin(new THREE.Vector3());
+    const imp = this.world.units === 'mph';
+    const speed = Math.abs(v.speed) * (imp ? 2.237 : 3.6);
+    const st = this.world.streetAt(o.x, o.z);
+    const yaw = v.heading();
+    const bearing = ((Math.PI - yaw) * 180) / Math.PI;
+    const b = ((bearing % 360) + 360) % 360;
+    const [lat, lon] = this.world.proj.toLatLon(o.x, o.z);
+    let limit = null;
+    if (st && st.speed) limit = Math.round((st.speed * (imp ? 2.237 : 3.6)) / 5) * 5;
+    return {
+      speed, unit: imp ? 'mph' : 'km/h', gear: this.gearLabel(), rpm: v.rpm / v.spec.redline, street: st ? st.name : 'Off road',
+      named: st ? st.named : false, area: this.place.area || '', heading: COMPASS[Math.round(b / 45) % 8], bearing: Math.round(b),
+      lat, lon, limit, camera: this.camMode, hours: this.env.hours, weather: this.env.weatherKey, fps: Math.round(this.fps),
+      headlights: this.headOn, streaming: !!this.world.loading, dataView: this.dataView, reverse: v.reverse, handbrake: false,
+      toast: this.toast && performance.now() < this.toast.until ? this.toast.text : null,
+    };
+  }
+  attachMinimap(canvas) {
+    this.minimapCanvas = canvas;
+  }
+  drawMinimap() {
+    const c = this.minimapCanvas;
+    if (!c || !c.isConnected || !this.player) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const p = this.player;
+    const speed = Math.abs(this.veh.speed);
+    const scale = clamp(0.75 - speed * 0.006, 0.42, 0.75) * (w / 170);
+    drawMap(ctx, { w, h, world: this.world, cx: p.x, cz: p.z, scale, rot: p.yaw - Math.PI, player: p, traffic: this.traffic, showBuildings: true, showAreas: true, north: true, bg: 'rgba(18,24,32,0.78)' });
+  }
+  drawFullMap(canvas, view) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawMap(ctx, { w, h, world: this.world, cx: view.cx, cz: view.cz, scale: view.scale, rot: 0, player: this.player, traffic: this.traffic, showBuildings: true, showAreas: true, showSignals: true, marker: view.marker, arrow: 11, bg: '#0f151d' });
+  }
+  loadedBounds() {
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (const t of this.world.tiles.values()) {
+      if (!t.built) continue;
+      a = Math.min(a, t.minX);
+      b = Math.min(b, t.minZ);
+      c = Math.max(c, t.minX + 500);
+      d = Math.max(d, t.minZ + 500);
+    }
+    return [a, b, c, d];
+  }
+  mapStats() {
+    const W = this.world;
+    return { ...W.stats, genHouses: W.genHouses, terrainNote: W.terrainNote, coast: W.coast, units: W.units, rules: W.rules, streaming: !!W.loading, source: W.mode };
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    window.removeEventListener('orientationchange', this.resize);
+    this.input?.dispose();
+    if (this.audio?.ctx) this.audio.ctx.close();
+    this.world?.dispose();
+    this.env?.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss?.();
+    this.canvas.remove();
+  }
+}

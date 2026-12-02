@@ -1,0 +1,4 @@
+tests/.opcache/
+tests/.opcache_old/
+__pycache__/
+.DS_Store
