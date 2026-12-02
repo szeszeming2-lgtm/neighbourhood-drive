@@ -5,7 +5,8 @@ import { fetchVectorArea } from '../geo/vtiles.js';
 import { RoadNetwork, isRoadWay, SPLAT_SERVICE } from './roads.js';
 import { buildRoadMeshes } from './roadmesh.js';
 import { HeightField, makeTerrainMaterial, paintSplat, buildTerrainMesh, landcover, isWater } from './terrain.js';
-import { planBuilding, planFront, buildBuildings } from './buildings.js';
+import { planBuilding, planFront, buildBuildings, roofImageryMaterial } from './buildings.js';
+import { loadTileImagery, canopyGrid } from '../geo/imagery.js';
 import { TreeKit, buildWater, waterMaterial } from './nature.js';
 import { buildProps, updateSignals } from './props.js';
 import { GeoBuf } from './geobuf.js';
@@ -51,6 +52,7 @@ export class World {
     this.genHouses = 0;
     this.mode = settings.dataSource === 'tiles' ? 'tiles' : 'auto'; // 'auto' -> 'overpass' or 'tiles'
     this.vtSeen = new Set();
+    this.oceanSeen = new Set();
     this.dynamic = []; // dynamic circle colliders (traffic) {x,z,r,vx,vz,obj}
     this.stats = { roadsKm: 0, buildings: 0, buildingsTagged: 0, genBuildings: 0, trees: 0, genTrees: 0, signals: 0, lamps: 0, genLamps: 0, parks: 0, parking: 0, water: 0, parked: 0 };
     this._s = {};
@@ -79,7 +81,14 @@ export class World {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (res.j) {
         this.mode = 'overpass';
-        return parseOSM(res.j, this.proj);
+        const d = parseOSM(res.j, this.proj);
+        // Overpass only has coastlines as lines; take sea outlines from the vector tiles
+        try {
+          const sea = await fetchVectorArea(bbox, this.proj, this.oceanSeen, signal, null, { oceanOnly: true });
+          d.ways.push(...sea.ways);
+          d.rels.push(...sea.rels);
+        } catch (e) { /* sea outlines are optional */ }
+        return d;
       }
       ac.abort();
       return await viaTiles();
@@ -147,7 +156,6 @@ export class World {
       n++;
     }
     this.onStatus({ step: 'build', detail: 'Neighbourhood ready', frac: 1 });
-    if (this.coast) this.addSea();
   }
   ensureTileObj(ix, iz) {
     const k = keyOf(ix, iz);
@@ -226,7 +234,7 @@ export class World {
       const ring = cleanRing(w.pts);
       if (ring.length < 3) continue;
       if (isWater(t)) {
-        if (!this.waters.has(w.id)) this.waters.set(w.id, this.makeWaterPoly(w.id, ring, []));
+        if (!this.waters.has(w.id)) this.waters.set(w.id, this.makeWaterPoly(w.id, ring, [], t.sea === 'yes'));
         continue;
       }
       if (!this.areas.has(w.id)) this.areas.set(w.id, { id: w.id, tags: t, rings: [ring], w: landcover(t), bb: polyBounds(ring) });
@@ -246,7 +254,7 @@ export class World {
       if (isWater(t)) {
         r.outers.forEach((ring, i) => {
           const id = 'r' + r.id + ':' + i;
-          if (!this.waters.has(id)) this.waters.set(id, this.makeWaterPoly(id, ring, r.inners.filter((h) => pointInPoly(h[0][0], h[0][1], ring))));
+          if (!this.waters.has(id)) this.waters.set(id, this.makeWaterPoly(id, ring, r.inners.filter((h) => pointInPoly(h[0][0], h[0][1], ring)), t.sea === 'yes'));
         });
         continue;
       }
@@ -267,10 +275,23 @@ export class World {
     this.bHash.insert(b, c[0], c[1], c[0], c[1]);
     this.bPoly.insert(b, b.bb[0], b.bb[1], b.bb[2], b.bb[3]);
   }
-  makeWaterPoly(id, ring, holes) {
-    let lv = Infinity;
-    for (const p of ring) lv = Math.min(lv, this.heightAt(p[0], p[1]));
-    return { id, ring, holes, level: lv + 0.1, bb: polyBounds(ring) };
+  makeWaterPoly(id, ring, holes, sea = false) {
+    const seaLevel = -this.hf.h0 + 0.05; // mean sea level in local metres
+    let lv;
+    if (sea) {
+      lv = seaLevel;
+      this.coast = true;
+    } else {
+      // robust shoreline height: low percentile of outline points that have real elevation loaded
+      const hs = [];
+      for (const p of ring) if (this.hf.covers(p[0], p[1])) hs.push(this.heightAt(p[0], p[1]));
+      if (hs.length >= 3) {
+        hs.sort((a, b) => a - b);
+        lv = hs[Math.floor(hs.length * 0.2)];
+      } else lv = seaLevel;
+      if (lv < seaLevel) lv = seaLevel; // water never sits below the sea
+    }
+    return { id, ring, holes, sea, level: lv + 0.1, bb: polyBounds(ring) };
   }
   makeWaterLine(id, pts, width) {
     const hf = this.heightAt;
@@ -393,6 +414,19 @@ export class World {
     for (const e of edges) if (!e.curbs && !e.dirt) splatLines.push({ pts: e.pts, width: e.hw * 2 + 1.6, w: [0, 0, 0.55] });
     for (const e of edges) if (e.dirt) splatLines.push({ pts: e.pts, width: e.hw * 2 + 0.6, w: [0, 0, 0.9] });
     const splat = paintSplat(q.splatRes, t.minX, t.minZ, T, areas, splatLines, driveways.map((d) => d.poly));
+    // real aerial photo (optional, never blocks for long)
+    let img = null;
+    if (this.settings.imagery !== false) {
+      try {
+        img = await Promise.race([
+          loadTileImagery(this.proj, t.minX, t.minZ, T, q.imgRes, q.imgZoom),
+          new Promise((r) => setTimeout(() => r(null), 12000)),
+        ]);
+      } catch (e) {
+        img = null;
+      }
+      if (!img) this.imageryMissing = (this.imageryMissing || 0) + 1;
+    }
     const splatData = splat.ctx.getImageData(0, 0, splat.res, splat.res).data;
     const isGround = (x, z) => {
       const px = Math.floor(((x - t.minX) / T) * splat.res), pz = Math.floor(((z - t.minZ) / T) * splat.res);
@@ -403,9 +437,10 @@ export class World {
     await budget.tick();
     // ---- terrain ----
     const waters = [...this.waters.values()].filter((w) => this.bbOverlap(w.bb, t, 20));
-    const tmat = makeTerrainMaterial(splat.tex, t.minX, t.minZ, T);
+    const tmat = makeTerrainMaterial(splat.tex, t.minX, t.minZ, T, img ? img.tex : null);
     const terrain = buildTerrainMesh(t.minX, t.minZ, T, q.terrainStep, heightAt, net, waters, tmat);
     terrain.userData.splat = splat.tex;
+    terrain.userData.img = img ? img.tex : null;
     group.add(terrain);
     t.terrain = terrain;
     await budget.tick();
@@ -417,12 +452,17 @@ export class World {
     await budget.tick();
     // ---- buildings ----
     const bm = buildBuildings(blds, net, heightAt, rules, this.place.lat, driveways);
+    if (img) {
+      bm.group.traverse((o) => {
+        if (o.isMesh && (o.name === 'roofs' || o.name === 'flatroofs')) o.material = roofImageryMaterial(o.material, img.tex, t.minX, t.minZ, T);
+      });
+    }
     group.add(bm.group);
     t.colliderItems = [];
     for (const s of bm.colliders) this.addSeg(t, s);
     await budget.tick();
     // ---- vegetation ----
-    const trees = this.planTrees(t, edges, blds, driveways, isGround, rnd);
+    const trees = this.planTrees(t, edges, blds, driveways, isGround, rnd, img);
     if (trees.length) group.add(this.treeKit.build(trees, this.place.lat));
     for (const tr of trees) if (tr.v !== 'bush' && tr.v !== 'hedge') this.addCircle(t, tr.x, tr.z, 0.3 * tr.s + 0.05);
     await budget.tick();
@@ -441,7 +481,16 @@ export class World {
     t.props = props;
     t.lamps = props.lamps;
     // ---- water + rails ----
-    const wmesh = buildWater(waters.filter((w) => (w.line ? true : t.key === this.tileKeyAt(...polyCentroid(w.ring)))));
+    // lakes are drawn by the tile holding their centre; sea outlines are clipped to each tile
+    const wlist = [];
+    for (const w of waters) {
+      if (w.line) wlist.push(w);
+      else {
+        const ring = clipRect(w.ring, t.minX, t.minZ, t.minX + T, t.minZ + T);
+        if (ring.length >= 3) wlist.push({ ...w, ring, holes: (w.holes || []).map((h) => clipRect(h, t.minX, t.minZ, t.minX + T, t.minZ + T)).filter((h) => h.length >= 3) });
+      }
+    }
+    const wmesh = buildWater(wlist);
     if (wmesh) group.add(wmesh);
     const rails = this.buildRails(lines.filter((l) => l.rail));
     if (rails) group.add(rails);
@@ -450,7 +499,9 @@ export class World {
       buildings: blds.filter((b) => !b.generated).length,
       buildingsTagged: blds.filter((b) => !b.generated && !b.plan.est).length,
       genBuildings: blds.filter((b) => b.generated).length,
-      trees: trees.filter((x) => !x.gen && x.v !== 'bush').length,
+      trees: trees.filter((x) => !x.gen && x.v !== 'bush' && !x.img).length,
+      imgTrees: t.imgTrees || 0,
+      imagery: img ? 1 : 0,
       genTrees: trees.filter((x) => x.gen && x.v !== 'bush').length,
       roadsKm: edges.reduce((s, e) => s + e.len, 0) / 1000,
       signals: nodes.filter((N) => N.signal).length,
@@ -486,7 +537,7 @@ export class World {
     t.colliderItems.push(it);
   }
   recountStats() {
-    const s = { roadsKm: 0, buildings: 0, buildingsTagged: 0, genBuildings: 0, trees: 0, genTrees: 0, signals: 0, lamps: 0, genLamps: 0, parks: 0, parking: 0, water: 0 };
+    const s = { roadsKm: 0, buildings: 0, buildingsTagged: 0, genBuildings: 0, trees: 0, imgTrees: 0, imagery: 0, genTrees: 0, signals: 0, lamps: 0, genLamps: 0, parks: 0, parking: 0, water: 0 };
     for (const t of this.tiles.values()) if (t.stats) for (const k in s) s[k] += t.stats[k] || 0;
     this.stats = s;
   }
@@ -519,7 +570,7 @@ export class World {
     return out;
   }
 
-  planTrees(t, edges, blds, driveways, isGround, rnd) {
+  planTrees(t, edges, blds, driveways, isGround, rnd, img = null) {
     const q = this.quality, kit = this.treeKit, lat = this.place.lat;
     const items = [];
     const H = this.heightAt;
@@ -547,12 +598,45 @@ export class World {
       }
     }
     const density = q.treeDensity;
+    // trees where the aerial photo shows real canopies
+    let imgTrees = 0;
+    if (img) {
+      const cg = canopyGrid(img, T, 2);
+      const N = cg.N, G2 = cg.grid;
+      const cells = [];
+      for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++) if (G2[j * N + i] > 0.5) cells.push([G2[j * N + i] + rnd() * 0.2, i, j]);
+      cells.sort((a, b) => b[0] - a[0]);
+      const placed = new SpatialHash(8);
+      const maxN = Math.round(2600 * density);
+      for (const [, i, j] of cells) {
+        if (imgTrees >= maxN) break;
+        const x = t.minX + (i + 0.5) * 2, z = t.minZ + (j + 0.5) * 2;
+        let near = false;
+        placed.query(x - 5, z - 5, x + 5, z + 5, (p) => { if (Math.hypot(p.x - x, p.z - z) < 5) { near = true; return false; } });
+        if (near) continue;
+        if (this.buildingAt(x, z, 1.5) || this.net.surfaceAt(x, z, 1e6, H, this._s).kind === 1 || this.inWater(x, z)) continue;
+        // canopy size from how much canopy surrounds this cell
+        let c = 0;
+        for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
+          const jj = j + dj, ii = i + di;
+          if (jj >= 0 && ii >= 0 && jj < N && ii < N && G2[jj * N + ii] > 0.4) c++;
+        }
+        const s = clamp(0.45 + c * 0.04, 0.5, 1.45);
+        const it = { x, z };
+        placed.insert(it, x, z, x, z);
+        add(kit.pick(lat, rnd), x, z, s, false, { img: true });
+        imgTrees++;
+      }
+    }
+    t.imgTrees = imgTrees;
+    const useRandomTrees = imgTrees < 12;
     // woods / forests / parks
     for (const a of this.areas.values()) {
       const tg = a.tags;
       const wood = tg.natural === 'wood' || tg.landuse === 'forest';
       const park = tg.leisure === 'park' || tg.leisure === 'garden' || tg.landuse === 'recreation_ground' || tg.landuse === 'village_green' || tg.leisure === 'nature_reserve' || tg.natural === 'scrub';
       if (!wood && !park) continue;
+      if (!useRandomTrees && tg.natural !== 'scrub') continue;
       if (!this.bbOverlap(a.bb, t, 0)) continue;
       const x0 = Math.max(a.bb[0], t.minX), x1 = Math.min(a.bb[2], t.minX + T), z0 = Math.max(a.bb[1], t.minZ), z1 = Math.min(a.bb[3], t.minZ + T);
       const area = Math.max(0, x1 - x0) * Math.max(0, z1 - z0);
@@ -571,6 +655,7 @@ export class World {
     }
     // street trees on residential roads (generated)
     for (const e of edges) {
+      if (!useRandomTrees) break;
       if (!e.urban || !(e.kind === 'residential' || e.kind === 'tertiary' || e.kind === 'living_street')) continue;
       for (const sg of [1, -1]) {
         const hasSw = sg > 0 ? e.sw.r : e.sw.l;
@@ -601,13 +686,13 @@ export class World {
           if (!isGround(x, z)) continue;
           add('bush', x, z, 0.7 + rnd() * 0.5, true, { sy: 0.9 });
         }
-        if (rnd() < 0.65 * density) {
+        if (useRandomTrees && rnd() < 0.65 * density) {
           // backyard tree
           const d = 7 + rnd() * 6;
           const x = b.c[0] - fr.ox * d + (rnd() - 0.5) * 6, z = b.c[1] - fr.oz * d + (rnd() - 0.5) * 6;
           if (okSpot(x, z, 3)) add(kit.pick(lat, rnd), x, z, 0.75 + rnd() * 0.45, true);
         }
-        if (rnd() < 0.35 * density) {
+        if (useRandomTrees && rnd() < 0.35 * density) {
           const d = 5 + rnd() * 3;
           const x = fr.mx + fr.ox * d + (rnd() - 0.5) * 4, z = fr.mz + fr.oz * d + (rnd() - 0.5) * 4;
           if (okSpot(x, z, 2.5) && !driveways.some((dd) => Math.hypot(dd.dx - x, dd.dz - z) < 6)) add(rnd() < 0.5 ? 'small' : kit.pick(lat, rnd), x, z, 0.6 + rnd() * 0.3, true);
@@ -676,9 +761,11 @@ export class World {
       if (o.isMesh || o.isInstancedMesh) {
         if (o.geometry && o.geometry.userData.tile) o.geometry.dispose();
         if (o.isInstancedMesh) o.dispose();
+        if (o.material && o.material.userData && o.material.userData.tileMat) o.material.dispose();
         if (o.name === 'terrain') {
           o.material.dispose();
           if (o.userData.splat) o.userData.splat.dispose();
+          if (o.userData.img) o.userData.img.dispose();
         }
       }
     });
@@ -764,7 +851,6 @@ export class World {
     for (const t of tiles) {
       if (!t.built) await this.buildTile(t);
     }
-    if (this.coast) this.addSea();
   }
   refreshNeighbourRoads(newTiles) {
     for (const o of this.tiles.values()) {
@@ -786,6 +872,75 @@ export class World {
   }
 
   // ---------- queries ----------
+  // Highest solid surface at (x,z): ground, road, bridge deck or a building roof.
+  groundOrRoof(x, z) {
+    let h = this.net.surfaceAt(x, z, 1e6, this.heightAt, this._s).h;
+    this.bPoly.query(x, z, x, z, (b) => {
+      if (b.top !== undefined && b.top > h && x >= b.bb[0] && x <= b.bb[2] && z >= b.bb[1] && z <= b.bb[3] && pointInPoly(x, z, b.ring)) h = b.top;
+    });
+    return h;
+  }
+  // Water surface height at (x,z), or null on land.
+  waterLevelAt(x, z) {
+    for (const w of this.waters.values()) {
+      if (x < w.bb[0] || x > w.bb[2] || z < w.bb[1] || z > w.bb[3]) continue;
+      if (w.line) {
+        if (w.width < 5) continue;
+        for (let i = 0; i < w.pts.length - 1; i++) {
+          if (segDist(x, z, w.pts[i][0], w.pts[i][1], w.pts[i + 1][0], w.pts[i + 1][1]).d < w.width / 2 - 0.5) return w.levelAt(x, z);
+        }
+      } else if (pointInPoly(x, z, w.ring) && !(w.holes || []).some((h) => pointInPoly(x, z, h))) return w.level;
+    }
+    if (this.sea) {
+      const sl = this.sea.position.y;
+      if (this.heightAt(x, z) < sl - 0.4) return sl;
+    }
+    return null;
+  }
+  // Nearest open water to launch a boat from.
+  findWaterSpawn(px, pz) {
+    const cands = [];
+    const roomy = (x, z) => {
+      if (!this.isLoadedAt(x, z)) return false;
+      for (let a = 0; a < 8; a++) for (const r of [5, 11]) if (this.waterLevelAt(x + Math.cos((a * Math.PI) / 4) * r, z + Math.sin((a * Math.PI) / 4) * r) === null) return false;
+      return this.waterLevelAt(x, z) !== null;
+    };
+    for (const w of this.waters.values()) {
+      if (w.line) {
+        if (w.width < 8) continue;
+        for (let i = 0; i < w.pts.length - 1; i += 3) {
+          const x = (w.pts[i][0] + w.pts[i + 1][0]) / 2, z = (w.pts[i][1] + w.pts[i + 1][1]) / 2;
+          cands.push([x, z, Math.atan2(w.pts[i + 1][0] - w.pts[i][0], w.pts[i + 1][1] - w.pts[i][1])]);
+        }
+      } else {
+        const c = polyCentroid(w.ring);
+        cands.push([c[0], c[1], 0]);
+        for (let i = 0; i < w.ring.length; i += Math.max(1, Math.floor(w.ring.length / 16))) {
+          const p = w.ring[i];
+          for (const k of [0.15, 0.3, 0.5]) cands.push([p[0] + (c[0] - p[0]) * k, p[1] + (c[1] - p[1]) * k, Math.atan2(c[0] - p[0], c[1] - p[1])]);
+        }
+      }
+    }
+    if (this.sea) {
+      for (let r = 40; r <= 3000; r += 40)
+        for (let a = 0; a < 24; a++) {
+          const x = px + Math.cos((a / 24) * Math.PI * 2) * r, z = pz + Math.sin((a / 24) * Math.PI * 2) * r;
+          if (this.heightAt(x, z) < this.sea.position.y - 1.5) cands.push([x, z, Math.atan2(x - px, z - pz)]);
+        }
+    }
+    // plus a ring search around the player for any open water
+    for (let r = 20; r <= 1500; r += 25)
+      for (let a = 0; a < 20; a++) {
+        const x = px + Math.cos((a / 20) * Math.PI * 2) * r, z = pz + Math.sin((a / 20) * Math.PI * 2) * r;
+        if (this.waterLevelAt(x, z) !== null) cands.push([x, z, Math.atan2(x - px, z - pz)]);
+      }
+    cands.sort((a, b) => Math.hypot(a[0] - px, a[1] - pz) - Math.hypot(b[0] - px, b[1] - pz));
+    for (const [x, z, h] of cands) {
+      if (Math.hypot(x - px, z - pz) > 4000) break;
+      if (roomy(x, z)) return { x, z, heading: h, level: this.waterLevelAt(x, z) };
+    }
+    return null;
+  }
   surfaceAt = (x, z, yRef, out) => this.net.surfaceAt(x, z, yRef, this.heightAt, out);
   lampsNear(x, z, n) {
     const list = [];
@@ -895,6 +1050,29 @@ export class World {
     for (const t of this.tiles.values()) this.unloadTile(t);
     if (this.sea) this.group.remove(this.sea);
   }
+}
+
+// Sutherland–Hodgman clip of a polygon ring to an axis-aligned rectangle.
+function clipRect(ring, x0, z0, x1, z1) {
+  let pts = ring;
+  const tests = [(p) => p[0] >= x0, (p) => p[0] <= x1, (p) => p[1] >= z0, (p) => p[1] <= z1];
+  const cut = [
+    (a, b) => [x0, a[1] + ((b[1] - a[1]) * (x0 - a[0])) / (b[0] - a[0])],
+    (a, b) => [x1, a[1] + ((b[1] - a[1]) * (x1 - a[0])) / (b[0] - a[0])],
+    (a, b) => [a[0] + ((b[0] - a[0]) * (z0 - a[1])) / (b[1] - a[1]), z0],
+    (a, b) => [a[0] + ((b[0] - a[0]) * (z1 - a[1])) / (b[1] - a[1]), z1],
+  ];
+  for (let k = 0; k < 4 && pts.length; k++) {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const cur = pts[i], prev = pts[(i + pts.length - 1) % pts.length];
+      const ci = tests[k](cur), pi = tests[k](prev);
+      if (ci) { if (!pi) out.push(cut[k](prev, cur)); out.push(cur); }
+      else if (pi) out.push(cut[k](prev, cur));
+    }
+    pts = out;
+  }
+  return pts;
 }
 
 function segSeg(ax, az, bx, bz, cx, cz, dx, dz) {

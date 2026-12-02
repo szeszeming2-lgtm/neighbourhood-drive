@@ -66,6 +66,42 @@ export const VEHICLES = {
       rw: 0.72,
     },
   },
+  sports: {
+    name: 'Sports Coupe', blurb: 'Low, light and very quick', L: 4.45, W: 1.9, H: 1.24, wb: 2.62, frontOH: 0.95, track: 1.62, wheelR: 0.34, wheelW: 0.27,
+    mass: 1380, powerKW: 310, torque: 470, drive: 'rwd', gears: [3.1, 2.1, 1.6, 1.25, 1.0, 0.82], final: 3.6, redline: 7800, idle: 900, cyl: 6,
+    susp: { rest: 0.32, k: 52000, c: 4200, travel: 0.12 }, cgH: 0.44, maxSteer: 0.58, color: '#f2b705', cd: 0.55, cgZ: 0.1,
+    profile: {
+      bottom: [[0, 0.3], [0.04, 0.2], [0.1, 0.15], [0.9, 0.16], [0.97, 0.25], [1, 0.34]],
+      belt: [[0, 0.55], [0.03, 0.62], [0.1, 0.68], [0.3, 0.74], [0.45, 0.8], [0.7, 0.84], [0.9, 0.86], [0.98, 0.82], [1, 0.72]],
+      roof: [[0.34, 0.76], [0.4, 0.95], [0.48, 1.18], [0.55, 1.24], [0.62, 1.23], [0.72, 1.12], [0.82, 0.9], [0.9, 0.86]],
+      w: [[0, 0.82], [0.03, 0.94], [0.12, 0.99], [0.5, 0.96], [0.8, 1], [0.97, 0.95], [1, 0.88]],
+      rw: 0.66,
+    },
+  },
+  van: {
+    name: 'Delivery Van', blurb: 'Tall and roomy, steady handling', L: 5.3, W: 2.0, H: 2.35, wb: 3.3, frontOH: 0.95, track: 1.72, wheelR: 0.36, wheelW: 0.23,
+    mass: 2200, powerKW: 120, torque: 360, drive: 'rwd', gears: [4.0, 2.4, 1.5, 1.0, 0.8], final: 3.9, redline: 4800, idle: 750, cyl: 4,
+    susp: { rest: 0.42, k: 70000, c: 6000, travel: 0.2 }, cgH: 0.85, maxSteer: 0.62, color: '#e9e9e6', cd: 1.05, bPillar: 0.36, cgZ: 0.3, glassEnd: 0.42,
+    profile: {
+      bottom: [[0, 0.5], [0.04, 0.4], [0.1, 0.36], [0.92, 0.38], [1, 0.45]],
+      belt: [[0, 0.85], [0.04, 0.98], [0.12, 1.1], [0.18, 1.18], [1, 1.2]],
+      roof: [[0.12, 1.12], [0.18, 1.6], [0.26, 2.2], [0.32, 2.33], [0.995, 2.33], [1, 2.25]],
+      w: [[0, 0.9], [0.04, 0.97], [0.12, 1], [1, 1]],
+      rw: 0.94, rearCut: true,
+    },
+  },
+  bus: {
+    name: 'City Bus', blurb: 'Twelve metres long — take wide turns', L: 12, W: 2.55, H: 3.15, wb: 6.1, frontOH: 2.6, track: 2.1, wheelR: 0.5, wheelW: 0.3,
+    mass: 12000, powerKW: 220, torque: 1200, drive: 'rwd', gears: [3.4, 1.9, 1.4, 1.0, 0.75], final: 4.7, redline: 2600, idle: 600, cyl: 6,
+    susp: { rest: 0.5, k: 300000, c: 40000, travel: 0.2 }, cgH: 1.1, maxSteer: 0.62, color: '#1f6fb2', cd: 2.4, cgZ: 0.2, pillarEvery: 0.075,
+    profile: {
+      bottom: [[0, 0.45], [0.02, 0.38], [0.98, 0.38], [1, 0.45]],
+      belt: [[0, 1.0], [0.01, 1.15], [1, 1.15]],
+      roof: [[0, 1.1], [0.012, 2.6], [0.03, 3.1], [0.985, 3.1], [1, 2.9]],
+      w: [[0, 0.95], [0.015, 1], [1, 1]],
+      rw: 0.97,
+    },
+  },
 };
 
 // ---------------- interpolation ----------------
@@ -219,6 +255,8 @@ function loftBody(spec, stations = 44, lowpoly = false) {
         // side window (glass right up to a thin A-pillar)
         g = cab > 0.55 ? 1 : 0;
         if (g === 1 && spec.bPillar && Math.abs(tm - spec.bPillar) < 0.016) g = 2;
+        if (g === 1 && spec.glassEnd && tm > spec.glassEnd) g = 0;
+        if (g === 1 && spec.pillarEvery && tm > 0.05 && tm % spec.pillarEvery < 0.012) g = 2;
       } else if (k === 7) {
         g = 0; // roof rail / A-pillar
       } else {

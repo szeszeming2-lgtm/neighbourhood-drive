@@ -190,9 +190,50 @@ export class CarAudio {
     o.start(t);
     o.stop(t + 0.2);
   }
+  ensureHeli() {
+    if (this.chopG) return;
+    const c = this.ctx;
+    const src = loopNoise(c, this.nb);
+    const lp = c.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 380;
+    this.chopG = c.createGain();
+    this.chopG.gain.value = 0;
+    this.chopLfo = c.createOscillator();
+    this.chopLfo.type = 'sawtooth';
+    this.chopDepth = c.createGain();
+    this.chopDepth.gain.value = 0;
+    this.chopLfo.connect(this.chopDepth).connect(this.chopG.gain);
+    src.connect(lp).connect(this.chopG).connect(this.cabin);
+    this.chopLfo.start();
+    this.turb = c.createOscillator();
+    this.turb.type = 'sine';
+    this.turbG = c.createGain();
+    this.turbG.gain.value = 0;
+    this.turb.connect(this.turbG).connect(this.cabin);
+    this.turb.start();
+  }
   update(st) {
     // st: {rpm, throttle, speed, slip, interior, horn, rain, paused}
     if (!this.ctx) return;
+    const heli = this.spec && this.spec.kind === 'heli';
+    if (heli || this.chopG) {
+      this.ensureHeli();
+      const t0 = this.ctx.currentTime, r = heli && !st.paused ? st.rotor || 0 : 0;
+      this.chopG.gain.setTargetAtTime(r * 0.55, t0, 0.1);
+      this.chopDepth.gain.setTargetAtTime(r * 0.5, t0, 0.1);
+      this.chopLfo.frequency.setTargetAtTime(3 + 12 * r, t0, 0.2);
+      this.turb.frequency.setTargetAtTime(500 + 1000 * r, t0, 0.3);
+      this.turbG.gain.setTargetAtTime(r * 0.035, t0, 0.2);
+      if (heli) {
+        this.engGain.gain.setTargetAtTime(0, t0, 0.05);
+        this.roadG.gain.setTargetAtTime(0, t0, 0.1);
+        this.squealG.gain.setTargetAtTime(0, t0, 0.05);
+        this.windG.gain.setTargetAtTime(st.paused ? 0 : clamp((Math.abs(st.speed) / 50) ** 2, 0, 1) * 0.25, t0, 0.1);
+        this.hornG.gain.setTargetAtTime(0, t0, 0.02);
+        return;
+      }
+    }
     const c = this.ctx, t = c.currentTime, k = 0.03;
     const rpm = st.rpm;
     const fire = (rpm / 60) * (this.cyl / 2);

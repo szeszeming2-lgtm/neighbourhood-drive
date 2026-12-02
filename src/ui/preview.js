@@ -1,7 +1,7 @@
 // Small turntable renderer for the vehicle picker.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildCar } from '../vehicle/carmodels.js';
+import { buildVehicle } from '../vehicle/others.js';
 
 export class CarPreview {
   constructor(canvas) {
@@ -35,12 +35,12 @@ export class CarPreview {
       this.scene.remove(this.car.group);
       this.car.paint.dispose();
     }
-    this.car = buildCar(key, { color, stripes });
+    this.car = buildVehicle(key, { color, stripes });
     this.car.group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-    this.car.lights.head.emissiveIntensity = 1.5;
+    if (this.car.lights) this.car.lights.head.emissiveIntensity = 1.5;
     this.scene.add(this.car.group);
-    const L = this.car.spec.L;
-    this.camera.position.set(0, L * 0.42, L * 1.55);
+    const L = Math.max(this.car.spec.L, 2.6);
+    this.camera.position.set(0, L * 0.42 + this.car.spec.H * 0.3, L * 1.55);
     this.camera.lookAt(0, this.car.spec.H * 0.42, 0);
   }
   color(c) {

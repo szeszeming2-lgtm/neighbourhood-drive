@@ -35,7 +35,11 @@ export class HeightField {
         if (!Number.isNaN(v)) { sum += v; cnt++; }
       }
     const avg = cnt ? sum / cnt : this.h0;
-    for (let k = 0; k < h.length; k++) if (Number.isNaN(h[k])) h[k] = avg;
+    // keep the seabed just under the water line so coasts slope gently instead of forming cliffs
+    for (let k = 0; k < h.length; k++) {
+      if (Number.isNaN(h[k])) h[k] = avg;
+      else if (h[k] < -1.6) h[k] = -1.6;
+    }
     // separable box blur x2 (radius 2 cells = 4 m) ~ gaussian
     const tmp = new Float32Array(N * N);
     const R = 2;
@@ -65,6 +69,11 @@ export class HeightField {
     }
     for (let k = 0; k < h.length; k++) h[k] -= this.h0;
     this.grids.set(this.key(ix, iz), { minX, minZ, step, N, h });
+  }
+  covers(x, z) {
+    if (!this.enabled) return true;
+    const g = this.grids.get(Math.round(x / this.T) + ',' + Math.round(z / this.T));
+    return !!g;
   }
   heightAt = (x, z) => {
     if (!this.enabled) return 0;
@@ -103,10 +112,12 @@ export const terrainGlobals = {
   uDry: { value: 0.15 },
   uDataView: { value: 0 },
 };
-export function makeTerrainMaterial(splatTex, minX, minZ, size) {
+export function makeTerrainMaterial(splatTex, minX, minZ, size, imgTex = null) {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 });
   const U = {
     uSplat: { value: splatTex },
+    uImg: { value: imgTex || splatTex },
+    uImgOn: { value: imgTex ? 1 : 0 },
     uTileMin: { value: new THREE.Vector2(minX, minZ) },
     uTileSize: { value: size },
     uGrass: { value: grassTex() },
@@ -125,8 +136,8 @@ export function makeTerrainMaterial(splatTex, minX, minZ, size) {
         '#include <common>',
         `#include <common>
 varying vec3 vWPos;
-uniform sampler2D uSplat, uGrass, uAsphalt, uConcrete, uDirt;
-uniform vec2 uTileMin; uniform float uTileSize, uRoadRough, uWet, uDry, uDataView;
+uniform sampler2D uSplat, uGrass, uAsphalt, uConcrete, uDirt, uImg;
+uniform vec2 uTileMin; uniform float uTileSize, uRoadRough, uWet, uDry, uDataView, uImgOn;
 float gRough;`
       )
       .replace(
@@ -148,6 +159,18 @@ float gRough;`
   col = mix(col, asph, clamp(sp.r, 0.0, 1.0));
   col = mix(col, conc, clamp(sp.g, 0.0, 1.0));
   float paved = clamp(sp.r + sp.g, 0.0, 1.0);
+  if (uImgOn > 0.5) {
+    // real aerial photo for colour, procedural texture only for close-up detail
+    vec3 im = texture2D(uImg, (wp - uTileMin) / uTileSize).rgb;
+    vec3 aG = textureLod(uGrass, vec2(0.5), 12.0).rgb, aA = textureLod(uAsphalt, vec2(0.5), 12.0).rgb;
+    vec3 aC = textureLod(uConcrete, vec2(0.5), 12.0).rgb, aD = textureLod(uDirt, vec2(0.5), 12.0).rgb;
+    vec3 avg = mix(mix(mix(aG, aD, sp.b), aA, sp.r), aC, sp.g);
+    float detail = clamp(dot(col, vec3(0.3, 0.59, 0.11)) / max(dot(avg, vec3(0.3, 0.59, 0.11)), 0.01), 0.55, 1.6);
+    float il = dot(im, vec3(0.3, 0.59, 0.11));
+    im = max(mix(vec3(il), im, 1.25), 0.0) * mix(1.65, 1.0, smoothstep(0.015, 0.14, il)); // more colour, softer baked shadows
+    vec3 photo = im * mix(1.0, detail, 0.45) * 1.06;
+    col = mix(photo, col, 0.18 * (1.0 - paved));
+  }
   col *= mix(1.0, 0.62, uWet * paved);
   if (uDataView > 0.5) col = mix(vec3(0.55), vec3(0.25, 0.45, 0.85), paved);
   diffuseColor.rgb *= col;
@@ -156,7 +179,7 @@ float gRough;`
       )
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;');
   };
-  m.customProgramCacheKey = () => 'terrain-splat-v1';
+  m.customProgramCacheKey = () => 'terrain-splat-v2';
   return m;
 }
 
@@ -237,6 +260,29 @@ export function paintSplat(res, minX, minZ, T, areas, lines, extraConcrete) {
 export function buildTerrainMesh(minX, minZ, T, step, heightAt, net, waters, material) {
   const n = Math.round(T / step);
   const N = n + 1;
+  // rasterise water polygons once (fast lookups for big sea outlines)
+  const polys = waters.filter((w) => !w.line);
+  let mask = null, MR = 0;
+  if (polys.length) {
+    MR = 256;
+    const c = document.createElement('canvas');
+    c.width = c.height = MR;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const k = MR / T;
+    for (const w of polys) {
+      g.beginPath();
+      for (const r of [w.ring, ...(w.holes || [])]) r.forEach((p, i) => (i ? g.lineTo((p[0] - minX) * k, (p[1] - minZ) * k) : g.moveTo((p[0] - minX) * k, (p[1] - minZ) * k)));
+      g.fillStyle = `rgb(255,${Math.round(polys.indexOf(w) % 256)},0)`;
+      g.fill('evenodd');
+    }
+    mask = g.getImageData(0, 0, MR, MR).data;
+  }
+  const waterAt = (x, z) => {
+    if (!mask) return null;
+    const px = Math.min(MR - 1, Math.max(0, Math.floor(((x - minX) / T) * MR))), pz = Math.min(MR - 1, Math.max(0, Math.floor(((z - minZ) / T) * MR)));
+    const o = (pz * MR + px) * 4;
+    return mask[o] > 127 ? polys[mask[o + 1]] || polys[0] : null;
+  };
   const pos = new Float32Array(N * N * 3);
   const idx = [];
   for (let j = 0; j < N; j++)
@@ -263,8 +309,10 @@ export function buildTerrainMesh(minX, minZ, T, step, heightAt, net, waters, mat
             const r = segDist(x, z, w.pts[k][0], w.pts[k][1], w.pts[k + 1][0], w.pts[k + 1][1]);
             if (r.d < w.width / 2 + 0.8) { h = Math.min(h, w.levelAt(r.cx, r.cz) - 0.7); break; }
           }
-        } else if (pointInPoly(x, z, w.ring)) h = Math.min(h, w.level - 0.6);
+        }
       }
+      const wp = waterAt(x, z);
+      if (wp) h = Math.min(h, wp.level - (wp.sea ? 2.2 : 0.6));
       const o = (j * N + i) * 3;
       pos[o] = x;
       pos[o + 1] = h + adj;

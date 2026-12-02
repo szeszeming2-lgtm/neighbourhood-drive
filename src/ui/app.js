@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import htm from 'htm';
 import { suggestPlaces, geocode, reverseGeocode, MapDataError } from '../geo/geo.js';
-import { VEHICLES } from '../vehicle/carmodels.js';
+import { ALL_VEHICLES as VEHICLES } from '../vehicle/others.js';
 import { QUALITY, suggestedQuality, isTouchDevice } from '../game/quality.js';
 import { WEATHER } from '../env/environment.js';
 import { CarPreview } from './preview.js';
@@ -28,7 +28,7 @@ const store = {
   },
 };
 const DEFAULTS = {
-  quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, fillHouses: true, units: 'auto',
+  quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
   weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8,
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
@@ -38,6 +38,8 @@ const SAMPLES = [
   { label: 'Sydney inner suburb', main: 'Paddington, Sydney', sub: 'New South Wales, Australia', area: 'Paddington', lat: -33.88474, lon: 151.22907, cc: 'AU' },
 ];
 
+const KIND_LABEL = { heli: 'Flies', boat: 'On water', bike: '2 wheels' };
+const vehInfo = (v) => (v.kind ? KIND_LABEL[v.kind] + ' · ' : '') + `${v.powerKW} kW` + (v.drive ? ' · ' + v.drive.toUpperCase() : '') + ` · ${(v.mass / 1000).toFixed(2)} t`;
 const Icon = ({ d, size = 22 }) => html`<svg width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d.map((p, i) => html`<path key=${i} d=${p} />`)}</svg>`;
 const I = {
   pin: ['M12 21s-7-6.2-7-11a7 7 0 1 1 14 0c0 4.8-7 11-7 11z', 'M12 10.5a2 2 0 1 0 0-.01'],
@@ -341,9 +343,9 @@ function Home({ settings, setSettings, onExplore }) {
       </section>
       <footer className="foot">
         <p><b>Privacy:</b> your address is sent only to the address search service (Photon / OpenStreetMap Nominatim) to find the place. This app never puts it in a link and never stores it unless you turn on recent locations, which stay on this device.</p>
-        <p><b>Real vs generated:</b> roads, junctions, building outlines, parks, water, mapped trees, traffic signals and signs come from OpenStreetMap; hills from open elevation data. Window and door styles, colours, unknown heights, parked cars, traffic and pedestrians are generated — the in-game Map data view shows which is which.</p>
+        <p><b>Real vs generated:</b> roads, junctions, building outlines, parks, water, mapped trees, traffic signals and signs come from OpenStreetMap; hills from open elevation data; ground and roof colours from a real aerial photo. Window and door styles, colours, unknown heights, parked cars, traffic and pedestrians are generated — the in-game Map data view shows which is which.</p>
         <p className="legal">This is a virtual simulator for fun and familiarisation only. It never controls a real vehicle. Only drive real cars when you are licensed, and always follow local road rules.</p>
-        <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL) via Overpass API, or <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles when busy · Elevation: Terrain Tiles on AWS (SRTM, USGS and others) · Search: Photon by Komoot</p>
+        <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL) via Overpass API, or <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles when busy · Elevation: Terrain Tiles on AWS (SRTM, USGS and others) · Aerial imagery © Esri, Maxar, Earthstar Geographics · Search: Photon by Komoot</p>
       </footer>
     </div>`;
 }
@@ -369,7 +371,7 @@ function VehiclePicker({ settings, setSettings }) {
     <div className="panel">
       <h2>Vehicle</h2>
       <div className="preview"><canvas ref=${cvs}></canvas>
-        <div className="pv-info"><b>${v.name}</b><span>${v.blurb}</span><small>${v.powerKW} kW · ${v.drive.toUpperCase()} · ${(v.mass / 1000).toFixed(2)} t</small></div>
+        <div className="pv-info"><b>${v.name}</b><span>${v.blurb}</span><small>${vehInfo(v)}</small></div>
       </div>
       <div className="vehicles">
         ${Object.entries(VEHICLES).map(([k, s]) => html`<button key=${k} className=${'veh' + (k === key ? ' on' : '')} onClick=${() => setSettings({ vehicle: k, color: null })}>${s.name}</button>`)}
@@ -413,6 +415,7 @@ function SettingsPanel({ settings, setSettings }) {
         <${Seg} value=${settings.weather} options=${Object.entries(WEATHER).map(([k, w]) => [k, w.label])} onChange=${(v) => setSettings({ weather: v })} />
       </div>
       <${Toggle} label="Pedestrians" value=${settings.peds} onChange=${(v) => setSettings({ peds: v })} />
+      <${Toggle} label="Real aerial photo" hint="Colours the ground and roofs from satellite imagery and puts trees where real trees are" value=${settings.imagery !== false} onChange=${(v) => setSettings({ imagery: v })} />
       <${Toggle} label="Real terrain (hills)" hint="Uses open elevation data" value=${settings.terrain} onChange=${(v) => setSettings({ terrain: v })} />
       <${Toggle} label="Fill in missing houses" hint="Only where the map has streets but no building outlines; shown as generated" value=${settings.fillHouses} onChange=${(v) => setSettings({ fillHouses: v })} />
       <div className="field"><span className="fl">Speed units</span>
@@ -467,11 +470,12 @@ function Ready({ place, stats, touch, portrait, onStart, onBack }) {
           <span className="fact real"><b>${s.buildings || 0}</b> mapped buildings</span>
           ${s.signals > 0 && html`<span className="fact real"><b>${s.signals}</b> traffic signals</span>`}
           ${s.trees > 0 && html`<span className="fact real"><b>${s.trees}</b> mapped trees</span>`}
+          ${s.imagery > 0 && html`<span className="fact real">Real aerial photo on ground & roofs${s.imgTrees ? html` · <b>${s.imgTrees}</b> trees placed from it` : ''}</span>`}
           ${s.genHouses > 0 && html`<span className="fact gen"><b>${s.genHouses}</b> generated houses (outlines missing from map)</span>`}
         </div>
         ${s.terrainNote && html`<p className="note">${s.terrainNote}</p>`}
         ${s.source === 'tiles' && html`<p className="note warn">Loaded from the fast backup map (OpenFreeMap tiles of OpenStreetMap) because the detailed servers were slow. Streets and buildings are real; traffic lights, lanes, street lamps and individual trees aren't in this source, so those are generated.</p>`}
-        <p className="note">Building outlines, roads and junctions are real map data. Colours, window styles, estimated heights, parked cars, traffic and pedestrians are generated.</p>
+        <p className="note">Building outlines, roads and junctions are real map data${s.imagery ? '; roof and ground colours come from the real aerial photo' : ''}. Wall colours, window styles, estimated heights, parked cars, traffic and pedestrians are generated.</p>
         ${touch ? html`<p className="tip"><${Icon} d=${I.phone} size=${16} /> ${portrait ? 'Rotate your phone sideways to drive.' : 'Left thumb steers, right thumb drives. Hold brake to reverse.'}</p>`
           : html`<p className="tip keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>M</kbd> map · <kbd>L</kbd> lights · <kbd>Esc</kbd> pause</p>`}
         <div className="ready-actions">
@@ -534,6 +538,7 @@ function Hud({ game, touch, onPause, onMap }) {
       ${h.toast && html`<div className="toast">${h.toast}</div>`}
       ${h.streaming && html`<div className="streaming"><span className="spin"></span> Loading more streets…</div>`}
       ${h.dataView && html`<div className="legend"><span className="lg real"></span>From OpenStreetMap / real data <span className="lg gen"></span>Generated by the simulator<button onClick=${() => game.setDataView(false)}>Hide</button></div>`}
+      <div className="hud-attrib">© OpenStreetMap${h.imagery ? ' · Imagery © Esri, Maxar' : ''}</div>
       ${!touch && hints && html`<div className="keyhint"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>R</kbd> reset · <kbd>Esc</kbd> pause</div>`}
     </div>`;
 }
@@ -541,6 +546,10 @@ function Hud({ game, touch, onPause, onMap }) {
 // ================= TOUCH CONTROLS =================
 function TouchControls({ game, mode }) {
   const T = game.input.touch;
+  const [kind, setKind] = useState(game.kind || 'car');
+  useEffect(() => game.on('vehicle', (v) => setKind(v.kind || 'car')), [game]);
+  const heli = kind === 'heli';
+  const [stick, setStick] = useState([0, 0]);
   const [steer, setSteer] = useState(0);
   const [pressed, setPressed] = useState({});
   const [rev, setRev] = useState(null);
@@ -554,14 +563,19 @@ function TouchControls({ game, mode }) {
   const wheelDown = (e) => {
     e.preventDefault();
     zone.current.setPointerCapture(e.pointerId);
-    st.current = { id: e.pointerId, x: e.clientX, w: zone.current.clientWidth };
+    st.current = { id: e.pointerId, x: e.clientX, y: e.clientY, w: zone.current.clientWidth };
   };
   const wheelMove = (e) => {
     if (!st.current || st.current.id !== e.pointerId) return;
     setS(clamp((e.clientX - st.current.x) / (st.current.w * 0.32), -1, 1));
+    if (heli) {
+      const f = clamp(-(e.clientY - (st.current.y ?? e.clientY)) / 90, -1, 1);
+      T.fwd = f;
+      setStick([T.steer, f]);
+    }
   };
   const wheelUp = (e) => {
-    if (st.current && st.current.id === e.pointerId) { st.current = null; setS(0); }
+    if (st.current && st.current.id === e.pointerId) { st.current = null; setS(0); T.fwd = 0; setStick([0, 0]); }
   };
   const hold = (key, val) => ({
     onPointerDown: (e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); T[key] = val; setPressed((p) => ({ ...p, [key]: true })); navigator.vibrate?.(8); },
@@ -588,19 +602,20 @@ function TouchControls({ game, mode }) {
           <button className="sbtn" aria-label="Steer right" ...${btnSteer(1)}>▶</button>
         </div>` : html`
         <div className="steer-zone" ref=${zone} onPointerDown=${wheelDown} onPointerMove=${wheelMove} onPointerUp=${wheelUp} onPointerCancel=${wheelUp} onContextMenu=${(e) => e.preventDefault()}>
-          <div className="wheel" style=${{ transform: `rotate(${steer * 120}deg)` }}>
+          ${heli ? html`<div className="stick"><i style=${{ transform: `translate(${stick[0] * 45}px, ${-stick[1] * 45}px)` }}></i></div>
+            <span className="zone-hint">Drag: forward / back / turn</span>` : html`<div className="wheel" style=${{ transform: `rotate(${steer * 120}deg)` }}>
             <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="43" /><circle cx="50" cy="50" r="11" className="hub" /><path d="M50 39 V7 M39 52 L10 60 M61 52 L90 60" /></svg>
           </div>
-          <span className="zone-hint">Drag to steer</span>
+          <span className="zone-hint">Drag to steer</span>`}
         </div>`}
       <div className="pedals">
         <div className="small-btns">
-          <button className=${'mini' + (pressed.handbrake ? ' on' : '')} ...${hold('handbrake', true)}>Handbrake</button>
-          <button className=${'mini gearbtn' + (rev ? ' on' : '')} onClick=${toggleRev}>${rev ? 'R' : 'D'}</button>
-          <button className="mini" aria-label="Horn" ...${hold('horn', true)}><${Icon} d=${I.horn} size=${18} /></button>
+          ${kind === 'car' || kind === 'bike' ? html`<button className=${'mini' + (pressed.handbrake ? ' on' : '')} ...${hold('handbrake', true)}>Handbrake</button>
+          <button className=${'mini gearbtn' + (rev ? ' on' : '')} onClick=${toggleRev}>${rev ? 'R' : 'D'}</button>` : ''}
+          ${!heli ? html`<button className="mini" aria-label="Horn" ...${hold('horn', true)}><${Icon} d=${I.horn} size=${18} /></button>` : ''}
         </div>
-        <button className=${'pedal brake' + (pressed.brake ? ' on' : '')} aria-label="Brake" ...${hold('brake', 1)}><span>BRAKE</span></button>
-        <button className=${'pedal gas' + (pressed.throttle ? ' on' : '')} aria-label="Accelerate" ...${hold('throttle', 1)}><span>GAS</span></button>
+        <button className=${'pedal brake' + (pressed.brake ? ' on' : '')} aria-label=${heli ? 'Descend' : 'Brake'} ...${hold('brake', 1)}><span>${heli ? 'DOWN' : kind === 'boat' ? 'BACK' : 'BRAKE'}</span></button>
+        <button className=${'pedal gas' + (pressed.throttle ? ' on' : '')} aria-label=${heli ? 'Climb' : 'Accelerate'} ...${hold('throttle', 1)}><span>${heli ? 'UP' : 'GAS'}</span></button>
       </div>
     </div>`;
 }
@@ -637,10 +652,10 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
             <div className="field"><span className="fl">Volume</span>
               <input type="range" min="0" max="1" step="0.05" value=${settings.volume} onInput=${(e) => { setSettings({ volume: +e.target.value }); game.setVolume(+e.target.value); }} />
             </div>
-            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera · M map · R reset · L lights · V data view. Gamepads work too.</p>
+            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera · M map · R reset · L lights · V data view. Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend. Boat: like a car — you start on the nearest water. Gamepads work too.</p>
           `}
           ${tab === 'vehicle' && html`
-            <div className="vehicles">${Object.entries(VEHICLES).map(([k, s]) => html`<button key=${k} className=${'veh' + (k === veh.key ? ' on' : '')} onClick=${() => { game.setVehicle(k, null); setVeh({ key: k, color: game.color }); setSettings({ vehicle: k, color: null }); }}>${s.name}<small>${s.powerKW} kW · ${s.drive.toUpperCase()}</small></button>`)}</div>
+            <div className="vehicles">${Object.entries(VEHICLES).map(([k, s]) => html`<button key=${k} className=${'veh' + (k === veh.key ? ' on' : '')} onClick=${() => { if (game.setVehicle(k, null)) { setVeh({ key: k, color: game.color }); setSettings({ vehicle: k, color: null }); } }}>${s.name}<small>${vehInfo(s)}</small></button>`)}</div>
             <div className="colours">${COLOURS.map((c) => html`<button key=${c} aria-label=${'Colour ' + c} className=${'sw' + (c === veh.color ? ' on' : '')} style=${{ background: c }} onClick=${() => { game.setColor(c); setVeh({ ...veh, color: c }); setSettings({ color: c }); }}></button>`)}
               <label className="sw custom"><input type="color" value=${veh.color} onInput=${(e) => { game.setColor(e.target.value); setVeh({ ...veh, color: e.target.value }); setSettings({ color: e.target.value }); }} /></label>
             </div>
@@ -675,9 +690,10 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
                 <li><b>${stats.trees}</b> individually mapped trees · <b>${stats.lamps}</b> mapped street lamps</li>
                 <li><b>${stats.parks}</b> parks · <b>${stats.parking}</b> car parks · <b>${stats.water}</b> water features</li>
                 <li>Ground height from open elevation data${stats.terrainNote ? ' — unavailable here' : ''}</li>
+                ${stats.imagery > 0 && html`<li>Ground and roof colours from the real aerial photo; <b>${stats.imgTrees}</b> trees placed where the photo shows tree canopies</li>`}
               </ul></div>
               <div><h3>Generated (not real)</h3><ul>
-                <li>Window, door, garage and roof styles; wall and roof colours unless tagged</li>
+                <li>Window, door and garage styles, roof shapes, and wall colours unless tagged${stats.imagery ? '' : '; roof colours'}</li>
                 <li>Building heights where the map has no height or floors</li>
                 <li>Sidewalks where not tagged, street & yard trees (${stats.genTrees}), ${stats.genLamps} street lamps, driveways</li>
                 <li>Parked cars, traffic and pedestrians</li>
@@ -685,7 +701,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               </ul></div>
             </div>
             <p className="hint">Source: ${stats.source === 'tiles' ? 'OpenFreeMap vector tiles (fast backup) — no signal, lane, lamp or tree details' : 'OpenStreetMap via the Overpass API (full detail)'}</p>
-            <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${stats.source === 'tiles' ? html` · Tiles: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles` : ''} · Elevation: Terrain Tiles on AWS</p>
+            <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${stats.source === 'tiles' ? html` · Tiles: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles` : ''} · Elevation: Terrain Tiles on AWS${stats.imagery ? ' · Imagery © Esri, Maxar, Earthstar Geographics' : ''}</p>
           `}
         </div>
         <div className="modal-foot"><button className="btn ghost" onClick=${onExit}>Exit to menu</button></div>

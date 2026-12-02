@@ -298,3 +298,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   .modal-card { border-radius: 14px; }
   .tab-body { padding: 10px 14px; }
 }
+
+.hud-attrib { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(2px + var(--safe-b)); font-size: 10px; color: rgba(255,255,255,0.7); text-shadow: 0 1px 2px #000; pointer-events: none; white-space: nowrap; }
+.is-touch .hud-attrib { left: auto; right: calc(50% + 70px); transform: none; }
+.stick { width: min(34vh, 170px); height: min(34vh, 170px); border-radius: 50%; border: 3px solid rgba(255,255,255,0.6); background: rgba(10,15,22,0.35); display: grid; place-items: center; pointer-events: none; }
+.stick i { width: 38%; height: 38%; border-radius: 50%; background: rgba(255,255,255,0.75); display: block; transition: transform .05s linear; }

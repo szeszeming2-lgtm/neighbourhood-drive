@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { buildCar, makeLightMats, VEHICLES } from '../vehicle/carmodels.js';
 import { clamp, mulberry32, wrapAngle } from '../util.js';
 
-const TYPES = ['sedan', 'hatch', 'suv', 'sedan', 'hatch', 'pickup', 'suv'];
+const TYPES = ['sedan', 'hatch', 'suv', 'sedan', 'hatch', 'pickup', 'suv', 'van', 'sports', 'sedan', 'hatch', 'suv', 'van', 'bus'];
 const COLOURS = ['#e9e9e9', '#151517', '#8c9096', '#b5b9bd', '#24365a', '#7c1b1b', '#2f5a3a', '#c7bfae', '#3c6491', '#5d5f62', '#f5f5f2', '#a32c22', '#d6cdbb', '#2b2f36', '#6e7f8f'];
 
 export class Traffic {
@@ -185,7 +185,7 @@ export class Traffic {
       if (Math.abs(o.x - c.x) > 60 || Math.abs(o.z - c.z) > 60) continue;
       test(o.x, o.z, o.v, o.spec.L);
     }
-    if (player) test(player.x, player.z, Math.max(0, player.speed), player.L);
+    if (player && !player.far) test(player.x, player.z, Math.max(0, player.speed), player.L);
     return { gap: best, v: bv };
   }
   junctionBusy(c, N, player) {
@@ -194,7 +194,7 @@ export class Traffic {
       if (o === c || !o.turn || o.turn.node !== N) continue;
       return true;
     }
-    if (player && Math.hypot(player.x - N.x, player.z - N.z) < R && Math.abs(player.speed) > 0.5) return true;
+    if (player && !player.far && Math.hypot(player.x - N.x, player.z - N.z) < R && Math.abs(player.speed) > 0.5) return true;
     return false;
   }
   update(dt, player, time, night) {

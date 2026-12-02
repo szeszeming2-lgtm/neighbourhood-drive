@@ -142,6 +142,31 @@ function num(v) {
 }
 
 // Classify + measure a building (shared by mesh building, colliders and the stats panel).
+// Per-tile roof material that takes its colour from the real aerial photo (projected from above).
+export function roofImageryMaterial(base, imgTex, minX, minZ, size) {
+  const m = base.clone();
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uImg = { value: imgTex };
+    sh.uniforms.uMin = { value: new THREE.Vector2(minX, minZ) };
+    sh.uniforms.uSize = { value: size };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRW;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvRW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRW; uniform sampler2D uImg; uniform vec2 uMin; uniform float uSize;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  {
+    vec3 im = texture2D(uImg, (vRW.xz - uMin) / uSize).rgb;
+    float d = clamp(diffuseColor.r / 0.45, 0.7, 1.3);
+    diffuseColor.rgb = im * mix(1.0, d, 0.35) * 1.05;
+  }`)
+      .replace('#include <color_fragment>', '');
+  };
+  m.customProgramCacheKey = () => 'roof-img-v1';
+  m.userData.tileMat = true;
+  return m;
+}
+
 export function planBuilding(b, rules, lat) {
   const t = b.tags;
   const type = t.building === 'yes' ? (t.amenity || t.shop ? 'commercial' : 'yes') : t.building || 'yes';
@@ -269,6 +294,7 @@ export function buildBuildings(list, net, heightAt, rules, lat, genDriveways) {
     if (P.shape !== 'flat' && rect) roof = { kind: P.shape, mr };
     else if (P.shape !== 'flat') roof = { kind: 'inset' };
     const pitch = 0.62 + P.seed * 0.18;
+    b.top = eave + (P.shape === 'flat' ? 0.05 : Math.min(4.5, (mr ? mr.hv : 4) * pitch));
     // ---- walls ----
     const bottom = Math.min(gMin, base) - 0.8;
     for (let i = 0; i < ring.length; i++) {

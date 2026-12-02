@@ -6,8 +6,8 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { World } from '../world/world.js';
 import { Environment, WEATHER, sunTimes } from '../env/environment.js';
-import { buildCar, VEHICLES, drawCluster } from '../vehicle/carmodels.js';
-import { Vehicle } from '../vehicle/physics.js';
+import { drawCluster } from '../vehicle/carmodels.js';
+import { buildVehicle, makePhysics, ALL_VEHICLES, kindOf } from '../vehicle/others.js';
 import { CarAudio } from '../vehicle/audio.js';
 import { Traffic } from '../sim/traffic.js';
 import { Pedestrians } from '../sim/peds.js';
@@ -152,13 +152,14 @@ export class Game {
     await this.world.loadInitial(signal);
     onStatus({ step: 'car', detail: 'Preparing your car…' });
     this.input = new Input();
+    this.input.mode = kindOf(this.opts.vehicle);
     this.audio = new CarAudio();
     this.audio.volume = this.settings.volume;
     this.setVehicle(this.opts.vehicle, this.opts.color, true);
     const sp = this.world.findSpawn(0, 0);
     if (!sp) throw Object.assign(new Error('Could not find a road to start on.'), { code: 'noroads' });
     this.spawn = sp;
-    this.placeCar(sp.x, sp.z, sp.heading);
+    if (this.kind !== 'boat') this.placeCar(sp.x, sp.z, sp.heading);
     this.traffic = new Traffic(this.world, this.scene, Math.round(this.q.traffic * this.settings.traffic));
     this.peds = new Pedestrians(this.world, this.scene, this.settings.peds ? this.q.peds : 0);
     this.setupHeadlights();
@@ -184,25 +185,49 @@ export class Game {
   }
 
   setVehicle(key, color, initial = false) {
+    const spec = ALL_VEHICLES[key] || ALL_VEHICLES.sedan;
+    const kind = spec.kind || 'car';
     const prev = this.veh;
+    const prevO = prev ? prev.origin(new THREE.Vector3()) : null;
+    let water = null;
+    if (kind === 'boat') {
+      const p = prevO || new THREE.Vector3();
+      water = this.world.findWaterSpawn(p.x, p.z);
+      if (!water) {
+        this.showToast('No lake, river or sea near here for the boat — try the helicopter instead.', 4500);
+        if (!initial) return false;
+        return this.setVehicle('sedan', null, true);
+      }
+    }
     if (this.car) {
       this.scene.remove(this.car.group);
+      if (this.car.foam) this.scene.remove(this.car.foam);
       this.car.paint.dispose();
     }
     this.vKey = key;
-    this.color = color || VEHICLES[key].color;
-    const spec = VEHICLES[key];
-    this.car = buildCar(key, { interior: true, color: this.color, leftHand: this.world.rules.leftHand });
-    this.car.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+    this.kind = kind;
+    this.color = color || spec.color;
+    this.car = buildVehicle(key, { interior: kind === 'car', color: this.color, leftHand: this.world.rules.leftHand });
+    this.car.group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     this.scene.add(this.car.group);
-    this.veh = new Vehicle(spec);
-    if (prev && !initial) {
-      const o = prev.origin(new THREE.Vector3());
-      this.veh.reset(o.x, this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h, o.z, prev.heading());
+    if (this.car.foam) this.scene.add(this.car.foam);
+    this.veh = makePhysics(key);
+    if (this.input) this.input.mode = kind;
+    if (water) this.veh.reset(water.x, water.level, water.z, water.heading);
+    else if (prevO && !initial) {
+      const g = kind === 'heli' ? this.world.groundOrRoof(prevO.x, prevO.z) : this.world.surfaceAt(prevO.x, prevO.z, prevO.y + 2, {}).h;
+      let h = prev.heading();
+      if (this.kindPrev === 'boat') {
+        // leaving the water: put road vehicles back on the nearest street
+        const sp = this.world.snapToRoad(prevO.x, prevO.z);
+        if (sp && kind !== 'heli') { this.veh.reset(sp.x, this.world.surfaceAt(sp.x, sp.z, 1e6, {}).h, sp.z, sp.heading); }
+        else this.veh.reset(prevO.x, g, prevO.z, h);
+      } else this.veh.reset(prevO.x, g, prevO.z, h);
     }
+    this.kindPrev = kind;
     this.audio?.setSpec(spec);
     if (this.started) this.audio.start(spec);
-    // rear-view mirror
+    // rear-view mirror (cars only)
     if (this.q.mirror && this.car.cockpit) {
       if (!this.mirrorRT) {
         this.mirrorRT = new THREE.WebGLRenderTarget(320, 96);
@@ -216,7 +241,9 @@ export class Game {
       m.material.map.offset.x = 1;
     }
     if (this.headL) this.attachHeadlights();
-    this.emit('vehicle', { key, color: this.color });
+    this.camInit = false;
+    this.emit('vehicle', { key, color: this.color, kind });
+    return true;
   }
   setColor(color) {
     this.color = color;
@@ -224,7 +251,13 @@ export class Game {
     this.emit('vehicle', { key: this.vKey, color });
   }
   placeCar(x, z, heading) {
-    const h = this.world.surfaceAt(x, z, 1e6, {}).h;
+    if (this.kind === 'boat') {
+      const w = this.world.findWaterSpawn(x, z);
+      if (w) this.veh.reset(w.x, w.level, w.z, w.heading);
+      this.camInit = false;
+      return;
+    }
+    const h = this.kind === 'heli' ? this.world.groundOrRoof(x, z) : this.world.surfaceAt(x, z, 1e6, {}).h;
     this.veh.reset(x, h, z, heading);
     this.camInit = false;
   }
@@ -321,6 +354,11 @@ export class Game {
   }
   resetCar() {
     const o = this.veh.origin(new THREE.Vector3());
+    if (this.kind === 'boat' || this.kind === 'heli') {
+      this.placeCar(o.x, o.z, this.veh.heading());
+      this.showToast(this.kind === 'boat' ? 'Boat moved to open water' : 'Helicopter set down', 1600);
+      return;
+    }
     const s = this.world.snapToRoad(o.x, o.z);
     if (!s) return;
     // keep roughly the current heading direction along the road
@@ -431,7 +469,7 @@ export class Game {
     const h = 1 / 120;
     let n = 0;
     const W = this.world;
-    const phys = { surfaceAt: W.surfaceAt, heightAt: W.heightAt, collide: (v) => W.collide(v), wet: W.wet };
+    const phys = { surfaceAt: W.surfaceAt, heightAt: W.heightAt, collide: (v) => W.collide(v), wet: W.wet, groundOrRoof: (x, z) => W.groundOrRoof(x, z), waterLevelAt: (x, z) => W.waterLevelAt(x, z) };
     while (this.acc >= h && n < 10) {
       this.veh.step(h, inp, phys);
       this.acc -= h;
@@ -445,13 +483,15 @@ export class Game {
       if (navigator.vibrate && v.impact > 4) navigator.vibrate(40);
     }
     v.impact = 0;
-    if (v.upsideT > 2.5) {
+    if (v.upsideT > 2.5 && this.kind !== 'heli' && this.kind !== 'boat') {
       this.resetCar();
       v.upsideT = 0;
     }
     // world systems
     const o = v.origin(new THREE.Vector3());
-    const player = { x: o.x, z: o.z, speed: v.speed, L: v.spec.L, W: v.spec.W, yaw: v.heading() };
+    const ghost = this.kind === 'boat' || (this.kind === 'heli' && (v.alt || 0) > 2.5);
+    const player = ghost ? { x: o.x, z: o.z, speed: 0, L: 0.1, W: 0.1, yaw: v.heading(), far: true } : { x: o.x, z: o.z, speed: v.speed, L: v.spec.L, W: v.spec.W, yaw: v.heading() };
+    if (ghost) this.world.dynamic = [];
     this.player = player;
     this.traffic.update(dt, player, this.time, this.env.lampOn || 0);
     this.peds.update(dt, player, this.env.night);
@@ -468,7 +508,7 @@ export class Game {
     }
     this.audio.update({
       rpm: v.rpm, throttle: v.throttle, speed: v.speed, slip: v.tyreSlip || 0, interior: this.camMode === 'cockpit',
-      horn: inp.horn, rain: this.env.w.rain, paused: false, surface: v.wheels[0].surf,
+      horn: inp.horn, rain: this.env.w.rain, paused: false, surface: v.wheels[0] ? v.wheels[0].surf : 1, rotor: v.rotor || 0,
     });
     this.syncCar(dt, inp);
   }
@@ -488,8 +528,14 @@ export class Game {
     const o = v.origin(new THREE.Vector3());
     c.group.position.copy(o);
     c.group.quaternion.copy(v.q);
-    for (let i = 0; i < 4; i++) {
+    if (c.lean) c.lean.rotation.z = v.lean || 0;
+    if (c.animate) {
+      const f = v.forward(new THREE.Vector3());
+      c.animate({ rotorSpin: v.rotorSpin || 0, speed: v.speed, onWater: v.onWater, waterY: v.waterY, sternX: o.x - f.x * v.spec.L * 0.5, sternZ: o.z - f.z * v.spec.L * 0.5 }, dt);
+    }
+    for (let i = 0; i < v.wheels.length; i++) {
       const w = v.wheels[i], vw = c.wheels.find((x) => x.front === w.front && x.side === w.side);
+      if (!vw) continue;
       const travel = w.contact ? w.comp - w.sag : -0.08;
       vw.pivot.position.y = vw.baseY + clamp(travel, -0.12, v.spec.susp.travel);
       vw.pivot.rotation.y = w.steer;
@@ -532,6 +578,8 @@ export class Game {
   }
   gearLabel() {
     const v = this.veh;
+    if (this.kind === 'heli') return `${Math.max(0, Math.round(v.alt || 0))} m`;
+    if (this.kind === 'boat') return v.reverse ? 'R' : 'F';
     if (v.reverse) return 'R';
     if (Math.abs(v.speed) < 0.3 && v.throttle < 0.05) return 'D';
     return 'D' + v.gear;
@@ -576,7 +624,8 @@ export class Game {
     const inside = this.camMode === 'cockpit' || this.camMode === 'hood';
     if (this.car.cockpit) this.car.cockpit.group.visible = true;
     if (this.camMode === 'cockpit' || this.camMode === 'hood') {
-      const eye = this.camMode === 'cockpit' ? this.car.cockpit.eye.clone() : new THREE.Vector3(0, s.H * 0.72, s.L * 0.2);
+      const eyeL = this.car.cockpit ? this.car.cockpit.eye : this.car.eye || new THREE.Vector3(0, s.H * 0.8, 0);
+      const eye = this.camMode === 'cockpit' ? eyeL.clone() : this.kind === 'heli' ? new THREE.Vector3(0, 0.45, 2.6) : new THREE.Vector3(0, s.H * 0.72, s.L * 0.2);
       // head movement from accelerations
       const acc = this.prevVel ? v.vel.clone().sub(this.prevVel).divideScalar(Math.max(dt, 1e-3)) : new THREE.Vector3();
       this.prevVel = v.vel.clone();
@@ -592,8 +641,9 @@ export class Game {
       fov = this.camMode === 'cockpit' ? 68 : 66;
     } else {
       const far = this.camMode === 'far';
-      const dist = (far ? 10.5 : 6.4) * (0.75 + s.L / 19);
-      const height = (far ? 3.8 : 2.15) + s.H * 0.35;
+      const big = this.kind === 'heli' ? 1.55 : this.kind === 'bike' ? 0.85 : 1;
+      const dist = (far ? 10.5 : 6.4) * (0.75 + Math.min(s.L, 12) / 19) * big;
+      const height = ((far ? 3.8 : 2.15) + s.H * 0.35) * (this.kind === 'heli' ? 1.25 : 1);
       // yaw follows car heading with lag
       const hYaw = Math.atan2(fwd.x, fwd.z);
       if (this.camYaw === undefined || !this.camInit || snap) this.camYaw = hYaw;
@@ -639,7 +689,7 @@ export class Game {
   render() {
     const r = this.renderer;
     // rear-view mirror (driver view only)
-    if (this.mirrorRT && this.camMode === 'cockpit' && this.started) {
+    if (this.mirrorRT && this.camMode === 'cockpit' && this.started && this.car.cockpit) {
       this.mirrorFrame = ((this.mirrorFrame || 0) + 1) % 3;
       if (this.mirrorFrame === 0) {
         const v = this.veh;
@@ -697,7 +747,9 @@ export class Game {
     const o = v.origin(new THREE.Vector3());
     const imp = this.world.units === 'mph';
     const speed = Math.abs(v.speed) * (imp ? 2.237 : 3.6);
-    const st = this.world.streetAt(o.x, o.z);
+    let st = this.world.streetAt(o.x, o.z);
+    if (this.kind === 'boat') st = { name: 'On the water', named: false };
+    else if (this.kind === 'heli' && (v.alt || 0) > 3) st = { name: st ? `Above ${st.name}` : 'Flying', named: !!st, speed: null };
     const yaw = v.heading();
     const bearing = ((Math.PI - yaw) * 180) / Math.PI;
     const b = ((bearing % 360) + 360) % 360;
@@ -708,8 +760,9 @@ export class Game {
       speed, unit: imp ? 'mph' : 'km/h', gear: this.gearLabel(), rpm: v.rpm / v.spec.redline, street: st ? st.name : 'Off road',
       named: st ? st.named : false, area: this.place.area || '', heading: COMPASS[Math.round(b / 45) % 8], bearing: Math.round(b),
       lat, lon, limit, camera: this.camMode, hours: this.env.hours, weather: this.env.weatherKey, fps: Math.round(this.fps),
-      headlights: this.headOn, streaming: !!this.world.loading, dataView: this.dataView, reverse: v.reverse, handbrake: false,
+      headlights: this.headOn, streaming: !!this.world.loading, dataView: this.dataView, reverse: v.reverse, handbrake: false, kind: this.kind,
       toast: this.toast && performance.now() < this.toast.until ? this.toast.text : null,
+      imagery: this.world.stats.imagery > 0,
     };
   }
   attachMinimap(canvas) {

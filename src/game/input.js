@@ -4,7 +4,8 @@ import { clamp } from '../util.js';
 export class Input {
   constructor() {
     this.keys = new Set();
-    this.touch = { steer: 0, throttle: 0, brake: 0, handbrake: false, active: false, reverse: null };
+    this.touch = { steer: 0, fwd: 0, throttle: 0, brake: 0, handbrake: false, active: false, reverse: null };
+    this.mode = 'car';
     this.steer = 0;
     this.out = { throttle: 0, brake: 0, steer: 0, handbrake: false, horn: false, forceReverse: undefined };
     this.actions = []; // queued one-shot actions: 'camera','pause','reset','map','lights','data','horn'
@@ -43,6 +44,8 @@ export class Input {
     const right = K.has('KeyD') || K.has('ArrowRight');
     let hand = K.has('Space');
     let horn = K.has('KeyH');
+    let fwd = (K.has('KeyW') || K.has('ArrowUp') ? 1 : 0) - (K.has('KeyS') || K.has('ArrowDown') ? 1 : 0);
+    let upK = K.has('Space') || K.has('KeyE') ? 1 : 0, downK = K.has('ShiftLeft') || K.has('ShiftRight') || K.has('KeyQ') ? 1 : 0;
     // keyboard steering ramps like a real wheel: slower in, quicker return
     let target = (right ? 1 : 0) - (left ? 1 : 0);
     let analog = null;
@@ -56,6 +59,9 @@ export class Input {
       thr = Math.max(thr, rt);
       brk = Math.max(brk, lt);
       if (p.buttons[0] && p.buttons[0].pressed) hand = true;
+      if (Math.abs(p.axes[1] || 0) > 0.15) fwd += -(p.axes[1] || 0);
+      upK = Math.max(upK, rt);
+      downK = Math.max(downK, lt);
       const edge = (i, act) => {
         const v = p.buttons[i] && p.buttons[i].pressed;
         if (v && !this.padPrev[i]) this.actions.push(act);
@@ -92,6 +98,9 @@ export class Input {
     o.handbrake = hand;
     o.horn = horn;
     o.forceReverse = T.active && T.reverse !== null ? T.reverse : undefined;
+    o.fwd = clamp(fwd + (T.active ? T.fwd || 0 : 0), -1, 1);
+    o.up = Math.max(upK, T.active && this.mode === 'heli' ? T.throttle : 0);
+    o.down = Math.max(downK, T.active && this.mode === 'heli' ? T.brake : 0);
     return o;
   }
   take() {

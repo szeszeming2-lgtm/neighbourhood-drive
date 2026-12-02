@@ -226,7 +226,8 @@ async function getTile(x, y, signal) {
 }
 
 // Returns {ways, nodes, rels, tiles: [keys]} in the same shape parseOSM produces.
-export async function fetchVectorArea(bbox, proj, seen, signal, onStatus) {
+export async function fetchVectorArea(bbox, proj, seen, signal, onStatus, opts = {}) {
+  const oceanOnly = !!opts.oceanOnly;
   const { x0, x1, y0, y1 } = tileRange(bbox);
   const jobs = [];
   for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
@@ -246,7 +247,7 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus) {
     };
     // names
     const names = [];
-    if (L.transportation_name) {
+    if (L.transportation_name && !oceanOnly) {
       const E = L.transportation_name.extent, tl = toLocal(E);
       for (const f of L.transportation_name.features) {
         if (!f.props.name && !f.props.ref) continue;
@@ -269,7 +270,7 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus) {
       return best;
     };
     // roads and paths
-    if (L.transportation) {
+    if (L.transportation && !oceanOnly) {
       const E = L.transportation.extent, tl = toLocal(E);
       for (const f of L.transportation.features) {
         const P = f.props;
@@ -302,6 +303,7 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus) {
     // polygons
     const polys = (layer, mkTags) => {
       if (!L[layer]) return;
+      if (oceanOnly && layer !== 'water') return;
       const E = L[layer].extent, tl = toLocal(E);
       for (const f of L[layer].features) {
         if (f.type !== 3) continue;
@@ -336,9 +338,8 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus) {
     polys('landuse', (p) => (p.class === 'residential' || p.class === 'commercial' || p.class === 'industrial' || p.class === 'retail' || p.class === 'cemetery' || p.class === 'railway' ? { landuse: p.class } : p.class === 'school' || p.class === 'hospital' ? { amenity: p.class } : null));
     polys('landcover', (p) => (p.class === 'wood' ? { natural: 'wood' } : p.class === 'grass' ? { landuse: 'grass' } : p.class === 'sand' ? { natural: 'sand' } : p.class === 'farmland' ? { landuse: 'farmland' } : null));
     polys('park', () => ({ leisure: 'park' }));
-    polys('water', (p) => (p.class === 'ocean' ? null : { natural: 'water' }));
-    if (L.water && L.water.features.some((f) => f.props.class === 'ocean')) rels.push({ id: -(synth++), tags: { coast: 'yes' }, outers: [], inners: [] });
-    if (L.waterway) {
+    polys('water', (p) => (p.class === 'ocean' ? { natural: 'water', sea: 'yes' } : oceanOnly || p.class === 'swimming_pool' ? null : { natural: 'water' }));
+    if (L.waterway && !oceanOnly) {
       const E = L.waterway.extent, tl = toLocal(E);
       for (const f of L.waterway.features) {
         if (f.type !== 2 || f.props.brunnel === 'tunnel') continue;

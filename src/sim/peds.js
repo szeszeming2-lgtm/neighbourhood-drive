@@ -155,10 +155,10 @@ export class Pedestrians {
       const dist = Math.hypot(dx, dz);
       const approaching = player.speed * (dx * pfx + dz * pfz) / Math.max(dist, 0.1);
       let stepAside = 0;
-      if (dist < 7 && (approaching > 0.8 || dist < 2.6)) stepAside = 1;
+      if (!player.far && dist < 7 && (approaching > 0.8 || dist < 2.6)) stepAside = 1;
       q.dodge += ((stepAside ? 1.4 : 0) - q.dodge) * Math.min(1, dt * (stepAside ? 7 : 1.5));
       // ghost if the car is basically on top of me (never a collision)
-      const overlap = dist < 2.2 + player.W * 0.3;
+      const overlap = !player.far && dist < 2.2 + player.W * 0.3;
       q.fade += ((overlap ? 0.18 : 1) - q.fade) * Math.min(1, dt * 10);
       for (const m of q.p.mats) m.opacity = q.fade;
       const walking = !stepAside && q.pause <= 0;
