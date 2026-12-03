@@ -46,7 +46,9 @@ only to Cesium / Google. The city is then Google's photogrammetry mesh (rendered
 [3d-tiles-renderer](https://github.com/NASA-AMMOS/3DTilesRendererJS)); the car still drives on the OpenStreetMap road
 graph and terrain underneath, and the mesh is fitted to that ground under the car every 0.3 s. If the key is refused the
 app says why and shows the normal map. It can be switched on or off in **Pause → Graphics**. Up close the mesh looks soft
-(like Google Earth); from above it matches the satellite view.
+(like Google Earth); from above it matches the satellite view — try the **Drone** camera or the helicopter, which lands
+on the real roofs and trees of the mesh. Google bakes real parked cars and people into the mesh as lumps, so a
+see-through cut between the camera and your vehicle keeps it visible (the road surface is never cut).
 
 ## Vehicles
 
@@ -56,7 +58,7 @@ motorbike, helicopter (lands on roofs) and speedboat (launches on the nearest op
 ## Controls
 
 - Keyboard: W/S or ↑/↓ drive and brake (hold brake at a stop to reverse), A/D or ←/→ steer, Space handbrake,
-  C camera, M map, R reset car, L headlights, H horn, V data view, Esc pause. Gamepads work too.
+  C camera (chase / far / drone / driver / bonnet), M map, R reset car, L headlights, H horn, V data view, Esc pause. Gamepads work too.
 - Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend (phone: joystick + UP/DOWN).
 - Phone (landscape): drag the wheel on the left, GAS/BRAKE on the right, handbrake, D/R and horn above them,
   camera/map/pause at the top. Portrait shows a "rotate your phone" prompt and pauses.

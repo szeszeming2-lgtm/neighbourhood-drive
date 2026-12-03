@@ -8,6 +8,19 @@ import { lerp } from '../util.js';
 
 const DEG = Math.PI / 180;
 
+// See-through cut: photo-mesh fragments inside a capsule from the camera to the car are dropped, so
+// the blobs Google's mesh makes of real parked cars, people and signs never hide your vehicle.
+// The capsule is flattened underneath so the road surface is always kept.
+const CUT_GLSL = `
+  if (uPrCut > 0.5) {
+    vec3 prAB = uPrCar - uPrCam;
+    float prT = clamp(dot(vPrW - uPrCam, prAB) / max(dot(prAB, prAB), 1e-4), 0.0, 1.0);
+    vec3 prQ = uPrCam + prAB * prT;
+    float prR = mix(0.7, 2.6, prT);
+    if (length(vPrW - prQ) < prR && vPrW.y > max(uPrGround, prQ.y - prR * 0.5)) discard;
+  }
+`;
+
 // Matrix taking ECEF (WGS84) into our local frame: x = east, y = up, z = south; origin on the ellipsoid at lat/lon.
 export function ecefToLocal(lat, lon) {
   const p = lat * DEG, l = lon * DEG;
@@ -71,6 +84,7 @@ export class Photoreal {
           m.fog = true;
           this.mats.add(m);
           this.tint(m);
+          this.patch(m);
         }
         o.castShadow = false;
         o.receiveShadow = false;
@@ -95,8 +109,51 @@ export class Photoreal {
       }
     });
     this.raycaster = new THREE.Raycaster();
-    this.raycaster.firstHitOnly = true;
     this.down = new THREE.Vector3(0, -1, 0);
+    this.uni = {
+      uPrCam: { value: new THREE.Vector3() },
+      uPrCar: { value: new THREE.Vector3() },
+      uPrGround: { value: -1e6 },
+      uPrCut: { value: 0 },
+    };
+    this.topCache = new Map();
+    this.topCacheT = 0;
+  }
+  // add the see-through cut to a photo material (chained with the fade plugin's own shader hook)
+  patch(m) {
+    if (m.userData.prCut) return;
+    m.userData.prCut = true;
+    const prev = m.onBeforeCompile;
+    const uni = this.uni;
+    m.onBeforeCompile = function (sh, r) {
+      if (prev) prev.call(this, sh, r);
+      Object.assign(sh.uniforms, uni);
+      sh.vertexShader = 'varying vec3 vPrW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (inc) => inc + '\n  vPrW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = 'varying vec3 vPrW;\nuniform vec3 uPrCam;\nuniform vec3 uPrCar;\nuniform float uPrGround;\nuniform float uPrCut;\n' +
+        sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => head + CUT_GLSL);
+    };
+    m.needsUpdate = true;
+  }
+  setCut(cam, car, ground, on = true) {
+    this.uni.uPrCam.value.copy(cam);
+    this.uni.uPrCar.value.copy(car);
+    this.uni.uPrGround.value = ground;
+    this.uni.uPrCut.value = on ? 1 : 0;
+  }
+  // Highest photo-mesh surface under (x, z) starting from fromY (roofs, trees), cached briefly. null = no mesh there.
+  topAt(x, z, fromY) {
+    const now = performance.now();
+    if (now - this.topCacheT > 500 || this.topCache.size > 4000) {
+      this.topCache.clear();
+      this.topCacheT = now;
+    }
+    const k = Math.round(x) + ',' + Math.round(z) + ',' + Math.round(fromY / 3);
+    let v = this.topCache.get(k);
+    if (v === undefined) {
+      v = this.groundAt(Math.round(x), Math.round(z), fromY);
+      this.topCache.set(k, v);
+    }
+    return v;
   }
   tint(m) {
     if (!m.userData.baseColor) m.userData.baseColor = m.color ? m.color.clone() : null;
@@ -110,12 +167,18 @@ export class Photoreal {
     this.night = n;
     for (const m of this.mats) this.tint(m);
   }
-  // Ground height of the photo mesh at (x, z) in local metres, or null.
-  groundAt(x, z, fromY = 400) {
+  // Height of the photo mesh at (x, z) in local metres, or null. With `near`, the surface closest to that
+  // height (so a bridge or sign overhead isn't mistaken for the road); otherwise the first surface hit.
+  groundAt(x, z, fromY = 400, near = null) {
     this.raycaster.set(new THREE.Vector3(x, fromY, z), this.down);
     this.raycaster.far = fromY + 3000;
+    this.raycaster.firstHitOnly = near === null;
     const hits = this.raycaster.intersectObject(this.group, true);
-    return hits.length ? hits[0].point.y : null;
+    if (!hits.length) return null;
+    if (near === null) return hits[0].point.y;
+    let best = hits[0].point.y;
+    for (const h of hits) if (Math.abs(h.point.y - near) < Math.abs(best - near)) best = h.point.y;
+    return best;
   }
   // Keep the photo mesh's ground level with the physics ground under the car.
   align(x, z, ourGround, snap = false) {
@@ -123,8 +186,9 @@ export class Photoreal {
     const ys = [];
     // first fit casts from high up: the photo mesh can sit far from our terrain (geoid, missing elevation data)
     const from = ourGround + (snap || !this.offsetSet ? 3000 : 300);
+    const near = snap || !this.offsetSet ? null : ourGround;
     for (const dx of [-5, 0, 5]) for (const dz of [-5, 0, 5]) {
-      const y = this.groundAt(x + dx, z + dz, from);
+      const y = this.groundAt(x + dx, z + dz, from, near);
       if (y !== null) ys.push(y);
     }
     if (ys.length < 3) return false;

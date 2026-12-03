@@ -18,8 +18,8 @@ import { setMaxAnisotropy } from '../world/textures.js';
 import { terrainGlobals } from '../world/terrain.js';
 import { clamp, lerp, wrapAngle } from '../util.js';
 
-export const CAMERAS = ['chase', 'far', 'cockpit', 'hood'];
-const CAM_LABEL = { chase: 'Chase camera', far: 'Far chase camera', cockpit: 'Driver view', hood: 'Bonnet camera' };
+export const CAMERAS = ['chase', 'far', 'drone', 'cockpit', 'hood'];
+const CAM_LABEL = { chase: 'Chase camera', far: 'Far chase camera', drone: 'Drone camera', cockpit: 'Driver view', hood: 'Bonnet camera' };
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 // A plain-words reason when the photorealistic 3D source refuses to load.
@@ -447,6 +447,7 @@ export class Game {
       this.prSnap = true;
       this.scene.add(pr.group);
       this.world.photoreal = true;
+      this.world.photoTop = (x, z, fromY) => (pr.ready ? pr.topAt(x, z, fromY) : null);
       this.applyPhotorealLook(true);
       this.env.fogMul = 0.3;
       setTimeout(() => finish(!!pr.ready, pr.ready ? null : 'Photorealistic 3D took too long to start. Showing the normal map.'), 20000);
@@ -458,6 +459,7 @@ export class Game {
     this.photo.dispose();
     this.photo = null;
     this.world.photoreal = false;
+    this.world.photoTop = null;
     this.applyPhotorealLook(false);
     this.env.fogMul = 1;
     this.emit('photoreal', false);
@@ -486,13 +488,18 @@ export class Game {
     if (!pr) return;
     for (const t of this.world.tiles.values()) if (t.built && t.group && !t.group.userData.prDone) { this.applyPhotorealLook(true, t.group); t.group.userData.prDone = true; }
     pr.update();
+    // see-through cut between the camera and the vehicle
+    const v = this.veh, o = v.origin(new THREE.Vector3());
+    const street = this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h;
+    const inside = this.camMode === 'cockpit' || this.camMode === 'hood';
+    if (!this.prCutFrozen) pr.setCut(this.camera.position, o.clone().add(new THREE.Vector3(0, inside ? 0.9 : 0.8, 0)), Math.max(street, o.y - 0.6) + 0.3, this.started || this.loopStarted);
     this.prT = (this.prT || 0) - dt;
     if (this.prT <= 0 && pr.ready) {
       this.prT = 0.3;
-      const v = this.veh, o = v.origin(new THREE.Vector3());
-      const grounded = this.kind !== 'heli' || (v.alt || 0) < 2.5;
-      if (grounded || !pr.offsetSet) {
-        const g = this.kind === 'boat' ? v.waterY ?? o.y : this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h;
+      // fit the mesh only where the vehicle is down on the street (not hovering, not parked on a roof)
+      const onStreet = this.kind !== 'heli' || ((v.alt || 0) < 2.5 && o.y - street < 0.8);
+      if (onStreet || !pr.offsetSet) {
+        const g = this.kind === 'boat' ? v.waterY ?? o.y : street;
         if (pr.align(o.x, o.z, g, this.prSnap)) this.prSnap = false;
       }
       pr.setNight((this.env.night || 0) * 0.9);
@@ -586,7 +593,7 @@ export class Game {
     const h = 1 / 120;
     let n = 0;
     const W = this.world;
-    const phys = { surfaceAt: W.surfaceAt, heightAt: W.heightAt, collide: (v) => W.collide(v), wet: W.wet, groundOrRoof: (x, z) => W.groundOrRoof(x, z), waterLevelAt: (x, z) => W.waterLevelAt(x, z) };
+    const phys = { surfaceAt: W.surfaceAt, heightAt: W.heightAt, collide: (v) => W.collide(v), wet: W.wet, groundOrRoof: (x, z, y) => W.groundOrRoof(x, z, y), waterLevelAt: (x, z) => W.waterLevelAt(x, z) };
     while (this.acc >= h && n < 10) {
       this.veh.step(h, inp, phys);
       this.acc -= h;
@@ -758,9 +765,10 @@ export class Game {
       fov = this.camMode === 'cockpit' ? 68 : 66;
     } else {
       const far = this.camMode === 'far';
+      const drone = this.camMode === 'drone'; // high and behind, looking down like Google Earth
       const big = this.kind === 'heli' ? 1.55 : this.kind === 'bike' ? 0.85 : 1;
-      const dist = (far ? 10.5 : 6.4) * (0.75 + Math.min(s.L, 12) / 19) * big;
-      const height = ((far ? 3.8 : 2.15) + s.H * 0.35) * (this.kind === 'heli' ? 1.25 : 1);
+      const dist = drone ? 26 * big : (far ? 10.5 : 6.4) * (0.75 + Math.min(s.L, 12) / 19) * big;
+      const height = drone ? 22 * big : ((far ? 3.8 : 2.15) + s.H * 0.35) * (this.kind === 'heli' ? 1.25 : 1);
       // yaw follows car heading with lag
       const hYaw = Math.atan2(fwd.x, fwd.z);
       if (this.camYaw === undefined || !this.camInit || snap) this.camYaw = hYaw;
@@ -768,8 +776,8 @@ export class Game {
       const yaw = this.camYaw + this.lookYaw;
       const target = o.clone().add(new THREE.Vector3(0, s.H * 0.72 + 0.2, 0));
       let want = target.clone().add(new THREE.Vector3(-Math.sin(yaw) * dist, height - 0.4 + this.lookPitch * 4, -Math.cos(yaw) * dist));
-      // keep the camera out of buildings
-      const t = this.world.cameraBlock(target.x, target.z, want.x, want.z);
+      // keep the camera out of buildings (the drone flies above them)
+      const t = drone ? 1 : this.world.cameraBlock(target.x, target.z, want.x, want.z);
       if (t < 1) {
         const k = Math.max(0.15, t - 0.08);
         want = target.clone().lerp(want, k);
@@ -779,15 +787,15 @@ export class Game {
         this.camPos = want.clone();
         this.camInit = true;
       }
-      const stiff = 1 - Math.exp(-dt * (far ? 5 : 7.5));
+      const stiff = 1 - Math.exp(-dt * (drone ? 3 : far ? 5 : 7.5));
       this.camPos.lerp(want, stiff);
       const g = this.world.surfaceAt(this.camPos.x, this.camPos.z, this.camPos.y + 3, {}).h;
       if (this.camPos.y < g + 0.6) this.camPos.y = g + 0.6;
       cam.position.copy(this.camPos);
-      const look = target.clone().addScaledVector(fwd, far ? 3 : 2.2);
+      const look = target.clone().addScaledVector(fwd, drone ? 6 : far ? 3 : 2.2);
       cam.up.set(0, 1, 0);
       cam.lookAt(look);
-      fov = 60 + clamp(speed * 0.35, 0, 14);
+      fov = drone ? 55 : 60 + clamp(speed * 0.35, 0, 14);
     }
     void up;
     if (this.shake > 0.01) {

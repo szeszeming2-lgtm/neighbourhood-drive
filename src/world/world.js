@@ -874,11 +874,18 @@ export class World {
 
   // ---------- queries ----------
   // Highest solid surface at (x,z): ground, road, bridge deck or a building roof.
-  groundOrRoof(x, z) {
-    let h = this.net.surfaceAt(x, z, 1e6, this.heightAt, this._s).h;
+  groundOrRoof(x, z, fromY) {
+    const street = this.net.surfaceAt(x, z, 1e6, this.heightAt, this._s).h;
+    let h = street;
     this.bPoly.query(x, z, x, z, (b) => {
       if (b.top !== undefined && b.top > h && x >= b.bb[0] && x <= b.bb[2] && z >= b.bb[1] && z <= b.bb[3] && pointInPoly(x, z, b.ring)) h = b.top;
     });
+    // photorealistic mode: real roofs and trees from Google's mesh (looked up from above the mapped roof,
+    // so flying beside a building still counts as hitting its wall)
+    if (this.photoTop) {
+      const ph = this.photoTop(x, z, Math.max(fromY ?? -1e9, h + 2, street + 2));
+      if (ph !== null) return ph > street + 0.8 ? ph : street;
+    }
     return h;
   }
   // Water surface height at (x,z), or null on land.

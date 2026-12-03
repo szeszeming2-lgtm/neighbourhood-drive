@@ -721,7 +721,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               <button className="btn" onClick=${() => game.toggleHeadlights()}><${Icon} d=${I.light} size=${18} /> Headlights (auto / on / off)</button>
             </div>
             <div className="field"><span className="fl">Camera</span>
-              <${Seg} value=${game.camMode} options=${[['chase', 'Chase'], ['far', 'Far'], ['cockpit', 'Driver'], ['hood', 'Bonnet']]} onChange=${(v) => { game.setCamera(v); onResume(); }} />
+              <${Seg} value=${game.camMode} options=${[['chase', 'Chase'], ['far', 'Far'], ['drone', 'Drone'], ['cockpit', 'Driver'], ['hood', 'Bonnet']]} onChange=${(v) => { game.setCamera(v); onResume(); }} />
             </div>
             <div className="field"><span className="fl">Touch steering</span>
               <${Seg} value=${settings.steering} options=${[['wheel', 'Drag wheel'], ['buttons', 'Arrow buttons']]} onChange=${(v) => setSettings({ steering: v })} />
@@ -729,7 +729,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
             <div className="field"><span className="fl">Volume</span>
               <input type="range" min="0" max="1" step="0.05" value=${settings.volume} onInput=${(e) => { setSettings({ volume: +e.target.value }); game.setVolume(+e.target.value); }} />
             </div>
-            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera · M map · R reset · L lights · V data view. Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend. Boat: like a car — you start on the nearest water. Gamepads work too.</p>
+            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera (chase, far, drone, driver, bonnet) · M map · R reset · L lights · V data view. Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend. Boat: like a car — you start on the nearest water. Gamepads work too.</p>
           `}
           ${tab === 'vehicle' && html`
             <div className="vehicles">${Object.entries(VEHICLES).map(([k, s]) => html`<button key=${k} className=${'veh' + (k === veh.key ? ' on' : '')} onClick=${() => { if (game.setVehicle(k, null)) { setVeh({ key: k, color: game.color }); setSettings({ vehicle: k, color: null }); } }}>${s.name}<small>${vehInfo(s)}</small></button>`)}</div>

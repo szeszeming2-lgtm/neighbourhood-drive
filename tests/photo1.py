@@ -58,6 +58,32 @@ try:
     check('single odd reading ignored', fy[0] is False and abs(fy[1]) < 0.5, fy)
     rendered = b.js(f"(() => {{ const g = {G}; let used = false; const c = g.composer; if (!c) return 'no composer'; const orig = c.render; c.render = function () {{ used = true; return orig.apply(this, arguments); }}; g.render(); c.render = orig; return used; }})()")
     check('photo mode skips the bloom/tone-map chain', rendered in (False, 'no composer'), rendered)
+    # see-through cut: paint the mesh red, look at it from the south with the "car" behind it, read the centre pixel
+    b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo;
+      const box = new THREE.Box3().setFromObject(p.group); const c = box.getCenter(new THREE.Vector3());
+      window.__cutT = {{ P: c.clone().add(new THREE.Vector3(0, 0, 400)), C: c.clone().add(new THREE.Vector3(0, 0, -700)), c }};
+      g.debugCam = {{ pos: window.__cutT.P, target: c }};
+      for (const m of p.mats) {{ m.userData.baseColor = new THREE.Color(1, 0, 0); m.color.setRGB(1, 0, 0); }} return true; }})()""")
+    time.sleep(2)
+    px = b.js(f"""(() => {{ const g = {G}, p = g.photo, T = window.__cutT; g.prCutFrozen = true;
+      const read = (cut) => {{ p.setCut(T.P, T.C, -1e6, cut); g.updateCamera(0.016, true); g.render(); const gl = g.renderer.getContext();
+        const a = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [...a]; }};
+      const off = read(false), on = read(true); g.prCutFrozen = false; g.debugCam = null; return {{ off, on, patched: [...p.mats].every(m => m.userData.prCut) }}; }})()""")
+    print('cut pixels', px)
+    red = lambda a: a[0] > 120 and a[1] < 100 and a[2] < 100
+    check('see-through cut patched into photo materials', px['patched'])
+    check('mesh drawn without the cut', red(px['off']), px['off'])
+    check('mesh between camera and car is cut away', not red(px['on']), px['on'])
+    # helicopter lands on the photo mesh (here: the dragon's back) instead of the mapped ground
+    hr = b.js(f"""(() => {{ const g = {G}, p = g.photo, c = window.__cutT.c; const top = p.groundAt(Math.round(c.x), Math.round(c.z), 3000);
+      return {{ top, roof: g.world.groundOrRoof(c.x, c.z, 3000), street: g.world.surfaceAt(c.x, c.z, 1e6, {{}}).h }}; }})()""")
+    print('heli roof', hr)
+    check('helicopter ground = top of the photo mesh', hr['top'] is not None and abs(hr['roof'] - hr['top']) < 0.5 and hr['roof'] > hr['street'] + 5, hr)
+    # drone camera: high above and behind the vehicle
+    b.js(f"{G}.setCamera('drone')"); time.sleep(2.5)
+    dc = b.js(f"(() => {{ const g = {G}, o = g.veh.origin(); return [+(g.camera.position.y - o.y).toFixed(1), +Math.hypot(g.camera.position.x - o.x, g.camera.position.z - o.z).toFixed(1)]; }})()")
+    check('drone camera is high above and behind', dc[0] > 15 and dc[1] > 15, dc)
+    b.js(f"{G}.setCamera('chase')")
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)
@@ -80,8 +106,8 @@ try:
     toast = b.js(f"{G}.hudState().toast")
     print('bad url ->', ok2, toast)
     check('bad source falls back with message', ok2 is False and toast and 'normal map' in toast, toast)
-    errs = [l for l in b.logs if l.startswith('EXC')]
-    check('no exceptions', not errs, errs[:4])
+    errs = [l for l in b.logs if l.startswith('EXC') or 'Shader Error' in l or 'WebGLProgram' in l]
+    check('no exceptions or shader errors', not errs, errs[:4])
     print('\n'.join(l for l in b.logs if 'error' in l.lower())[:1500])
 finally:
     print('FAILS:', fails)
