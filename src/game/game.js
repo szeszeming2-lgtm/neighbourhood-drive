@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoadMask } from '../world/roadmask.js';
 import { World } from '../world/world.js';
 import { Environment, WEATHER, sunTimes } from '../env/environment.js';
 import { drawCluster } from '../vehicle/carmodels.js';
@@ -80,7 +81,9 @@ export class Game {
     this.container.appendChild(canvas);
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({ canvas, antialias: this.q.antialias && !this.q.bloom, powerPreference: 'high-performance', stencil: false });
+      // stencil: photorealistic mode fills only the holes of Google's mesh with our ground;
+      // antialias also on bloom qualities, because photo mode draws straight to the screen
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: !!this.q.antialias, powerPreference: 'high-performance', stencil: true });
     } catch (e) {
       const err = new Error('Your browser could not start 3D graphics (WebGL). Try another browser or turn on hardware acceleration.');
       err.code = 'webgl';
@@ -448,6 +451,9 @@ export class Game {
       this.scene.add(pr.group);
       this.world.photoreal = true;
       this.world.photoTop = (x, z, fromY) => (pr.ready ? pr.topAt(x, z, fromY) : null);
+      this.photoClean = this.settings.prClean !== false;
+      this.world.photoClean = this.photoClean;
+      this.maskT = 0;
       this.applyPhotorealLook(true);
       this.env.fogMul = 0.3;
       setTimeout(() => finish(!!pr.ready, pr.ready ? null : 'Photorealistic 3D took too long to start. Showing the normal map.'), 20000);
@@ -460,28 +466,70 @@ export class Game {
     this.photo = null;
     this.world.photoreal = false;
     this.world.photoTop = null;
+    this.world.photoClean = false;
     this.applyPhotorealLook(false);
     this.env.fogMul = 1;
     this.emit('photoreal', false);
   }
   applyPhotorealLook(on, root = this.world.group) {
     if (!this.shadowCatcher) this.shadowCatcher = new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+    // our ground and roads stay as a fill that only shows through holes in the photo mesh (stencil),
+    // plus an invisible shadow catcher on top so vehicles still cast shadows on Google's ground
+    const FILL = { terrain: 1, roads: 1, dirtroads: 1, sidewalks: 1 };
+    const CATCH = { terrain: 1, roads: 1, dirtroads: 1 };
+    const list = [];
     root.traverse((o) => {
       if (o === root) return;
       if (o.isGroup && o.name && o.name.startsWith('tile ')) o.userData.prDone = on;
-      if (!(o.isMesh || o.isInstancedMesh || o.isPoints || o.isLineSegments)) return;
+      if ((o.isMesh || o.isInstancedMesh || o.isPoints || o.isLineSegments) && o.name !== 'pr-shadow') list.push(o);
+    });
+    for (const o of list) {
       if (on) {
-        if (o.userData.prState) return;
-        o.userData.prState = { visible: o.visible, material: o.material };
-        // keep the ground only as an invisible shadow catcher so cars still cast shadows
-        if (o.name === 'terrain' || o.name === 'roads' || o.name === 'dirtroads') o.material = this.shadowCatcher;
-        else o.visible = false;
+        if (o.userData.prState) continue;
+        const st = (o.userData.prState = { visible: o.visible, renderOrder: o.renderOrder });
+        if (FILL[o.name]) {
+          const ms = Array.isArray(o.material) ? o.material : [o.material];
+          st.mats = ms;
+          for (const m of ms) {
+            // remember the original once per material (several meshes can share one)
+            if (!m.userData.prStencil) m.userData.prStencil = { stencilWrite: m.stencilWrite, stencilRef: m.stencilRef, stencilFunc: m.stencilFunc, stencilZPass: m.stencilZPass };
+            Object.assign(m, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.KeepStencilOp });
+          }
+          o.renderOrder = 2;
+          if (CATCH[o.name]) {
+            const sc = new THREE.Mesh(o.geometry, this.shadowCatcher);
+            sc.name = 'pr-shadow';
+            sc.matrixAutoUpdate = false;
+            sc.matrixWorldNeedsUpdate = true;
+            sc.receiveShadow = true;
+            sc.renderOrder = 3;
+            o.add(sc);
+            st.sc = sc;
+          }
+        } else if (o.name === 'parked-cars') {
+          // clean streets: tidy 3D parked cars stand in for Google's melted ones
+          st.parked = true;
+          o.visible = st.visible && !!this.photoClean;
+        } else o.visible = false;
       } else if (o.userData.prState) {
-        o.visible = o.userData.prState.visible;
-        o.material = o.userData.prState.material;
+        const st = o.userData.prState;
+        o.visible = st.visible;
+        o.renderOrder = st.renderOrder;
+        if (st.mats) for (const m of st.mats) if (m.userData.prStencil) { Object.assign(m, m.userData.prStencil); delete m.userData.prStencil; }
+        if (st.sc) o.remove(st.sc);
         delete o.userData.prState;
       }
+    }
+  }
+  setPhotoClean(on) {
+    this.photoClean = !!on;
+    this.world.photoClean = this.photoClean;
+    this.maskT = 0;
+    if (!this.photo) return;
+    this.world.group.traverse((o) => {
+      if (o.userData.prState && o.userData.prState.parked) o.visible = o.userData.prState.visible && this.photoClean;
     });
+    if (!this.photoClean) this.photo.setMask(null, 0, 0, 1, 0, false);
   }
   updatePhotoreal(dt) {
     const pr = this.photo;
@@ -492,6 +540,17 @@ export class Game {
     const v = this.veh, o = v.origin(new THREE.Vector3());
     const street = this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h;
     const inside = this.camMode === 'cockpit' || this.camMode === 'hood';
+    // clean streets: refresh the top-down road map every few seconds / after moving 120 m
+    if (this.photoClean && pr.ready) {
+      if (!this.roadMask) this.roadMask = new RoadMask(this.renderer, this.qKey === 'low' || this.qKey === 'medium' ? 512 : 1024);
+      const m = this.roadMask;
+      this.maskT = (this.maskT || 0) - dt;
+      if (this.maskT <= 0 || !m.ready || Math.hypot(o.x - m.cx, o.z - m.cz) > 120) {
+        this.maskT = this.world.loading ? 1 : 3;
+        m.render(this.world, o.x, o.z, street);
+        pr.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, true);
+      }
+    }
     if (!this.prCutFrozen) pr.setCut(this.camera.position, o.clone().add(new THREE.Vector3(0, inside ? 0.9 : 0.8, 0)), Math.max(street, o.y - 0.6) + 0.3, this.started || this.loopStarted);
     this.prT = (this.prT || 0) - dt;
     if (this.prT <= 0 && pr.ready) {
@@ -946,6 +1005,7 @@ export class Game {
     this.input?.dispose();
     if (this.audio?.ctx) this.audio.ctx.close();
     if (this.photo) { this.photo.dispose(); this.photo = null; }
+    if (this.roadMask) { this.roadMask.dispose(); this.roadMask = null; }
     this.world?.dispose();
     this.env?.dispose();
     this.renderer.dispose();

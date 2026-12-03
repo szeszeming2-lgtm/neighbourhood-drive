@@ -27,8 +27,8 @@ try:
       p.group.updateMatrixWorld(true);
       p.group.traverse(o => {{ if (!o.isMesh) return; o.geometry.computeBoundingBox(); const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
         for (let i = 0; i < 3; i++) {{ const k = 'xyz'[i]; bb.min[i] = Math.min(bb.min[i], b.min[k]); bb.max[i] = Math.max(bb.max[i], b.max[k]); }} }});
-      const terr = []; g.world.group.traverse(o => {{ if (o.name === 'terrain') terr.push(o.material.type + ':' + o.visible); }});
-      let hidden = 0, shown = 0; g.world.group.traverse(o => {{ if (o.isMesh && o.name !== 'terrain' && o.name !== 'roads' && o.name !== 'dirtroads') (o.visible ? shown++ : hidden++); }});
+      const terr = []; g.world.group.traverse(o => {{ if (o.name === 'pr-shadow' && o.parent && o.parent.name === 'terrain') terr.push(o.material.type + ':' + o.visible); }});
+      let hidden = 0, shown = 0; g.world.group.traverse(o => {{ if (o.isMesh && !['terrain', 'roads', 'dirtroads', 'sidewalks', 'pr-shadow'].includes(o.name)) (o.visible ? shown++ : hidden++); }});
       return {{ ready: p.ready, meshes: n, loaded: p.tilesLoaded, offset: +p.offset.toFixed(2), offsetSet: p.offsetSet, bb: {{ min: bb.min.map(v => Math.round(v)), max: bb.max.map(v => Math.round(v)) }},
         terr: terr.slice(0, 2), hidden, shown, hud: g.hudState().photoreal, attrib: g.hudState().prAttrib, far: g.camera.far }}; }})()""")
     print(json.dumps(st))
@@ -84,6 +84,49 @@ try:
     dc = b.js(f"(() => {{ const g = {G}, o = g.veh.origin(); return [+(g.camera.position.y - o.y).toFixed(1), +Math.hypot(g.camera.position.x - o.x, g.camera.position.z - o.z).toFixed(1)]; }})()")
     check('drone camera is high above and behind', dc[0] > 15 and dc[1] > 15, dc)
     b.js(f"{G}.setCamera('chase')")
+    # ---- clean streets ----
+    cl = b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo, o = g.veh.origin();
+      const fwd = g.veh.forward(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
+      const P = o.clone().addScaledVector(fwd, 10); const road = g.world.surfaceAt(P.x, P.z, 1e6, {{}}).h;
+      g.maskT = 0; await new Promise(r => setTimeout(r, 400));
+      const m = g.roadMask; if (!m) return {{ err: 'no mask' }};
+      // a spot well off the road: step sideways until the mask says no road
+      let off = null; for (let d = 8; d < 80 && off === null; d += 4) {{ const q = P.clone().add(new THREE.Vector3(fwd.z * d, 0, -fwd.x * d)); if (m.read(q.x, q.z) === null && g.world.surfaceAt(q.x, q.z, 1e6, {{}}).onRoad !== true) off = q; }}
+      const atRoad = m.read(P.x, P.z);
+      // a red 'lump' standing on the road (0.45-2.45 m up) and a red road-level patch, both drawn with the photo shader
+      const mat = new THREE.MeshBasicMaterial({{ color: 0xff0000 }}); p.patch(mat);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.0, 1.6), mat); box.position.set(P.x, road + 1.45, P.z);
+      const patchM = new THREE.Mesh(new THREE.PlaneGeometry(3, 3).rotateX(-Math.PI / 2), mat); patchM.position.set(P.x, road + 0.06, P.z); patchM.visible = false;
+      g.scene.add(box, patchM);
+      g.prCutFrozen = true; p.setCut(o, o, 0, false);
+      const gl = g.renderer.getContext();
+      const read = () => {{ g.updateCamera(0.016, true); g.render(); const a = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [...a]; }};
+      g.debugCam = {{ pos: new THREE.Vector3(P.x - fwd.x * 7, road + 1.45, P.z - fwd.z * 7), target: box.position.clone() }};
+      p.setMask(null, 0, 0, 1, 0, false); const lumpOff = read();
+      p.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, true); const lumpOn = read();
+      box.visible = false; patchM.visible = true;
+      g.debugCam = {{ pos: new THREE.Vector3(P.x + 0.01, road + 12, P.z + 0.01), target: new THREE.Vector3(P.x, road, P.z) }};
+      const patchOn = read();
+      patchM.visible = false;
+      // fill: our road shows where there's no photo mesh
+      const withFill = read(); const rm = []; g.world.group.traverse(x => {{ if (x.name === 'roads') {{ rm.push([x, x.visible]); x.visible = false; }} }}); const noFill = read(); rm.forEach(([x, v]) => x.visible = v);
+      g.scene.remove(box, patchM); g.debugCam = null; g.prCutFrozen = false;
+      let parked = 0, parkedShown = 0, unstyled = 0; g.world.group.traverse(x => {{ if (x.name === 'parked-cars') {{ parked++; if (x.visible) parkedShown++; }} if ((x.name === 'roads' || x.name === 'sidewalks') && !x.userData.prState) unstyled++; }});
+      return {{ atRoad, road, offRoad: off ? m.read(off.x, off.z) : 'none found', lumpOff, lumpOn, patchOn, withFill, noFill, parked, parkedShown, unstyled }}; }})()""")
+    print('clean streets', cl)
+    red = lambda a: a[0] > 150 and a[1] < 90 and a[2] < 90
+    check('road map has the road height under the road', cl.get('atRoad') is not None and abs(cl['atRoad'] - cl['road']) < 0.3, (cl.get('atRoad'), cl.get('road')))
+    check('road map is empty off the road', cl.get('offRoad') is None, cl.get('offRoad'))
+    check('lump on the road drawn when clean streets is off', red(cl['lumpOff']), cl['lumpOff'])
+    check('lump on the road removed by clean streets', not red(cl['lumpOn']), cl['lumpOn'])
+    check('road-level surface kept by clean streets', red(cl['patchOn']), cl['patchOn'])
+    check('our road fills where the photo mesh has no surface', cl['withFill'] != cl['noFill'], (cl['withFill'], cl['noFill']))
+    check('tidy parked cars shown with clean streets', cl['parked'] == 0 or cl['parkedShown'] == cl['parked'], (cl['parked'], cl['parkedShown']))
+    check('all road meshes restyled for photo mode', cl['unstyled'] == 0, cl['unstyled'])
+    b.js(f"{G}.setPhotoClean(false)")
+    pc = b.js(f"(() => {{ let n = 0; {G}.world.group.traverse(x => {{ if (x.name === 'parked-cars' && x.visible) n++; }}); return [n, {G}.photo.uni.uPrClean.value]; }})()")
+    check('clean streets off hides our parked cars and stops clearing', pc == [0, 0], pc)
+    b.js(f"{G}.setPhotoClean(true)")
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)
@@ -97,10 +140,10 @@ try:
     b.shot(f'{OUT}/pr_drive.png')
     # turn off: everything comes back
     b.js(f"{G}.disablePhotoreal()"); time.sleep(0.5)
-    st2 = b.js(f"""(() => {{ const g = {G}; let hidden = 0, sc = 0; g.world.group.traverse(o => {{ if (o.userData.prState) hidden++; if (o.material && o.material.type === 'ShadowMaterial') sc++; }});
-      return {{ photo: !!g.photo, prState: hidden, shadowMats: sc, far: g.camera.far, fogMul: g.env.fogMul }}; }})()""")
+    st2 = b.js(f"""(() => {{ const g = {G}; let hidden = 0, sc = 0; let stencil = 0; g.world.group.traverse(o => {{ if (o.userData.prState) hidden++; if (o.material && o.material.type === 'ShadowMaterial') sc++; if (o.material && o.material.stencilWrite) stencil++; }});
+      return {{ photo: !!g.photo, prState: hidden, shadowMats: sc, far: g.camera.far, fogMul: g.env.fogMul, stencil }}; }})()""")
     print(st2)
-    check('turns off cleanly', st2['photo'] is False and st2['prState'] == 0 and st2['shadowMats'] == 0 and st2['fogMul'] == 1, st2)
+    check('turns off cleanly', st2['photo'] is False and st2['prState'] == 0 and st2['shadowMats'] == 0 and st2['fogMul'] == 1 and st2['stencil'] == 0, st2)
     # bad tileset → error toast, normal map
     ok2 = b.js(f"{G}.enablePhotoreal('url', 'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/1.0/nope/tileset.json')")
     toast = b.js(f"{G}.hudState().toast")

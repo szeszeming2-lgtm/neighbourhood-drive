@@ -869,6 +869,7 @@ export class World {
       o.group.add(nr);
       o.roads = nr;
       o.roadSig = sig;
+      o.group.userData.prDone = false; // photoreal mode must restyle the new road meshes
     }
   }
 
@@ -1009,7 +1010,8 @@ export class World {
       const onlySolid = !!this.photoreal;
       this.colliders.query(cx - r, cz - r, cx + r, cz + r, (it) => {
         let nx, nz, d, px, pz;
-        if (onlySolid && (it.soft || it.t === 1)) return; // generated props/parked cars aren't in the photo mesh
+        // generated props aren't in the photo mesh; our parked cars are, when clean streets shows them
+        if (onlySolid && (it.t === 1 || (it.soft && !this.photoClean))) return;
         if (it.t === 0) {
           const q = segDist(cx, cz, it.ax, it.az, it.bx, it.bz);
           if (q.d >= r) return;

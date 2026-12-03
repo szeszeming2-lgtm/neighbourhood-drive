@@ -19,6 +19,24 @@ const CUT_GLSL = `
     float prR = mix(0.7, 2.6, prT);
     if (length(vPrW - prQ) < prR && vPrW.y > max(uPrGround, prQ.y - prR * 0.5)) discard;
   }
+  // Clean streets: on the carriageway, drop everything between 0.35 m and 4.5 m above the road
+  // (Google's melted parked cars, people, bins). The road surface and anything higher stay.
+  if (uPrClean > 0.5) {
+    vec2 prUV = vec2(0.5 + (vPrW.x - uPrMaskBox.x) / uPrMaskBox.z, 0.5 - (vPrW.z - uPrMaskBox.y) / uPrMaskBox.z);
+    if (prUV.x > 0.0 && prUV.x < 1.0 && prUV.y > 0.0 && prUV.y < 1.0) {
+      float prD = 0.9 / uPrMaskBox.z; // reach ~1 m past the mapped kerb line
+      vec4 prM = texture2D(uPrMask, prUV);
+      if (prM.r < 0.5) prM = texture2D(uPrMask, prUV + vec2(prD, 0.0));
+      if (prM.r < 0.5) prM = texture2D(uPrMask, prUV - vec2(prD, 0.0));
+      if (prM.r < 0.5) prM = texture2D(uPrMask, prUV + vec2(0.0, prD));
+      if (prM.r < 0.5) prM = texture2D(uPrMask, prUV - vec2(0.0, prD));
+      if (prM.r > 0.5) {
+        float prRoad = (floor(prM.g * 255.0 + 0.5) * 256.0 + floor(prM.b * 255.0 + 0.5)) / 65535.0 * 128.0 - 64.0 + uPrMaskBox.w;
+        float prUp = vPrW.y - prRoad;
+        if (prUp > 0.35 && prUp < 4.5) discard;
+      }
+    }
+  }
 `;
 
 // Matrix taking ECEF (WGS84) into our local frame: x = east, y = up, z = south; origin on the ellipsoid at lat/lon.
@@ -115,6 +133,9 @@ export class Photoreal {
       uPrCar: { value: new THREE.Vector3() },
       uPrGround: { value: -1e6 },
       uPrCut: { value: 0 },
+      uPrMask: { value: null },
+      uPrMaskBox: { value: new THREE.Vector4(0, 0, 1, 0) },
+      uPrClean: { value: 0 },
     };
     this.topCache = new Map();
     this.topCacheT = 0;
@@ -130,9 +151,20 @@ export class Photoreal {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = 'varying vec3 vPrW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (inc) => inc + '\n  vPrW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = 'varying vec3 vPrW;\nuniform vec3 uPrCam;\nuniform vec3 uPrCar;\nuniform float uPrGround;\nuniform float uPrCut;\n' +
+        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\n' +
         sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => head + CUT_GLSL);
     };
+    // mark every pixel the photo mesh draws, so our own ground/road only fills the holes
+    m.stencilWrite = true;
+    m.stencilRef = 1;
+    m.stencilFunc = THREE.AlwaysStencilFunc;
+    m.stencilZPass = THREE.ReplaceStencilOp;
     m.needsUpdate = true;
+  }
+  setMask(tex, cx, cz, W, base, on) {
+    this.uni.uPrMask.value = tex;
+    this.uni.uPrMaskBox.value.set(cx, cz, W, base);
+    this.uni.uPrClean.value = on && tex ? 1 : 0;
   }
   setCut(cam, car, ground, on = true) {
     this.uni.uPrCam.value.copy(cam);

@@ -33,6 +33,7 @@ try:
     check('bad key falls back to the normal map', not st['photo'] and st['toast'] and 'refused the key' in st['toast'], st['toast'])
     check('ready screen explains it', 'refused the key' in st['warn'], st['warn'])
     b.shot(f'{OUT}/pr_ready.png')
+    b.wait("performance.getEntriesByType('resource').some(r => r.name.includes('googleapis.com/v1'))", 15)
     reqs = b.js("performance.getEntriesByType('resource').map(r => r.name).filter(n => n.includes('googleapis.com/v1')).map(n => n.split('?')[0])")
     print('google requests:', reqs)
     check('key only sent to Google', all(r.startswith('https://tile.googleapis.com/') for r in reqs) and len(reqs) > 0, reqs)

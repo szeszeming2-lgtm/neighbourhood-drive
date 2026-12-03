@@ -48,7 +48,10 @@ graph and terrain underneath, and the mesh is fitted to that ground under the ca
 app says why and shows the normal map. It can be switched on or off in **Pause → Graphics**. Up close the mesh looks soft
 (like Google Earth); from above it matches the satellite view — try the **Drone** camera or the helicopter, which lands
 on the real roofs and trees of the mesh. Google bakes real parked cars and people into the mesh as lumps, so a
-see-through cut between the camera and your vehicle keeps it visible (the road surface is never cut).
+see-through cut between the camera and your vehicle keeps it visible (the road surface is never cut), and
+**Clean streets** (on by default) clears everything 0.35–4.5 m above the carriageway using a top-down road map
+(`src/world/roadmask.js`) and shows tidy 3D parked cars instead. Our own ground and roads fill any holes in the
+photo mesh through a stencil test, so they never fight Google's surface.
 
 ## Vehicles
 
