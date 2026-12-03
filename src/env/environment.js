@@ -258,7 +258,7 @@ export class Environment {
     const fogDay = new THREE.Color(0.74, 0.81, 0.88).lerp(new THREE.Color(0.9, 0.72, 0.56), golden * 0.7).lerp(new THREE.Color(0.6, 0.63, 0.66), Math.min(1, W.dark * 1.3));
     const fogCol = new THREE.Color(0.03, 0.04, 0.07).lerp(fogDay, day);
     this.fog.color.copy(fogCol);
-    this.fog.density = this.q.fogDensity * W.fog * (1 + this.night * 0.6);
+    this.fog.density = this.q.fogDensity * W.fog * (1 + this.night * 0.6) * (this.fogMul ?? 1);
     // exposure
     this.renderer.toneMappingExposure = lerp(1.05, 0.44, day) * (1 + W.dark * 0.45 * day);
     // clouds

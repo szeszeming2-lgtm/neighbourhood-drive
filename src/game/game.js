@@ -22,6 +22,22 @@ export const CAMERAS = ['chase', 'far', 'cockpit', 'hood'];
 const CAM_LABEL = { chase: 'Chase camera', far: 'Far chase camera', cockpit: 'Driver view', hood: 'Bonnet camera' };
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
+// A plain-words reason when the photorealistic 3D source refuses to load.
+function photorealError(provider, m) {
+  const raw = String(m || '');
+  const code = (raw.match(/\b([45]\d\d)\b/) || [])[1];
+  const who = provider === 'ion' ? 'Cesium ion' : provider === 'google' ? 'Google' : 'The 3D tiles server';
+  const what = provider === 'ion' ? 'token' : 'key';
+  let why;
+  if (code === '400' || code === '401' || code === '403') {
+    why = `${who} refused the ${what} (error ${code}). Check it` +
+      (provider === 'google' ? ', and that the Map Tiles API is turned on and the key allows this website.' : provider === 'ion' ? ', and that Google Photorealistic 3D Tiles is added to your Cesium assets.' : '.');
+  } else if (code === '404') why = `${who} could not find the 3D tiles (error 404).`;
+  else if (code === '429') why = `${who} says the usage limit is reached for now (error 429).`;
+  else why = `it could not be downloaded (${raw.slice(0, 80)}).`;
+  return `Photorealistic 3D didn't load: ${why} Showing the normal map.`;
+}
+
 export class Game {
   constructor(container, opts) {
     this.container = container;
@@ -171,6 +187,12 @@ export class Game {
     this.loopStarted = true;
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
+    // the frame loop is running now, which drives the 3D tiles download
+    if (this.settings.photoreal && this.settings.photoreal !== 'off' && this.opts.prKey) {
+      onStatus({ step: 'car', detail: 'Loading photorealistic 3D…' });
+      await this.enablePhotoreal(this.settings.photoreal, this.opts.prKey);
+      if (this.disposed) return this.world.stats;
+    }
     onStatus({ step: 'done', detail: 'Ready' });
     return this.world.stats;
   }
@@ -260,6 +282,7 @@ export class Game {
     const h = this.kind === 'heli' ? this.world.groundOrRoof(x, z) : this.world.surfaceAt(x, z, 1e6, {}).h;
     this.veh.reset(x, h, z, heading);
     this.camInit = false;
+    this.prSnap = true;
   }
   setupHeadlights() {
     this.headL = [];
@@ -386,7 +409,100 @@ export class Game {
     this.headlightsMode = order[(order.indexOf(this.headlightsMode) + 1) % 3];
     this.showToast(`Headlights: ${this.headlightsMode}`, 1400);
   }
+  // ---------- photorealistic 3D (Google / Cesium ion) ----------
+  async enablePhotoreal(provider, key) {
+    if (this.photo) return true;
+    if (this.dataView) this.setDataView(false);
+    let mod;
+    try {
+      mod = await import('../world/photoreal.js');
+    } catch (e) {
+      this.showToast('Photorealistic 3D could not start (its 3D library did not download).', 6000);
+      return false;
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok, msg) => {
+        if (done) return;
+        done = true;
+        this.prError = ok ? null : msg;
+        if (!ok) {
+          this.disablePhotoreal();
+          if (msg) this.showToast(msg, 8000);
+        } else this.emit('photoreal', true);
+        resolve(ok);
+      };
+      let pr;
+      try {
+        pr = new mod.Photoreal({
+          provider, key, lat: this.place.lat, lon: this.place.lon, camera: this.camera, renderer: this.renderer, quality: this.q,
+          onError: (m) => finish(false, photorealError(provider, m)),
+          onReady: () => setTimeout(() => finish(true), 0),
+        });
+      } catch (e) {
+        finish(false, 'Photorealistic 3D could not start: ' + e.message);
+        return;
+      }
+      this.photo = pr;
+      this.prSnap = true;
+      this.scene.add(pr.group);
+      this.world.photoreal = true;
+      this.applyPhotorealLook(true);
+      this.env.fogMul = 0.3;
+      setTimeout(() => finish(!!pr.ready, pr.ready ? null : 'Photorealistic 3D took too long to start. Showing the normal map.'), 20000);
+    });
+  }
+  disablePhotoreal() {
+    if (!this.photo) return;
+    this.scene.remove(this.photo.group);
+    this.photo.dispose();
+    this.photo = null;
+    this.world.photoreal = false;
+    this.applyPhotorealLook(false);
+    this.env.fogMul = 1;
+    this.emit('photoreal', false);
+  }
+  applyPhotorealLook(on, root = this.world.group) {
+    if (!this.shadowCatcher) this.shadowCatcher = new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+    root.traverse((o) => {
+      if (o === root) return;
+      if (o.isGroup && o.name && o.name.startsWith('tile ')) o.userData.prDone = on;
+      if (!(o.isMesh || o.isInstancedMesh || o.isPoints || o.isLineSegments)) return;
+      if (on) {
+        if (o.userData.prState) return;
+        o.userData.prState = { visible: o.visible, material: o.material };
+        // keep the ground only as an invisible shadow catcher so cars still cast shadows
+        if (o.name === 'terrain' || o.name === 'roads' || o.name === 'dirtroads') o.material = this.shadowCatcher;
+        else o.visible = false;
+      } else if (o.userData.prState) {
+        o.visible = o.userData.prState.visible;
+        o.material = o.userData.prState.material;
+        delete o.userData.prState;
+      }
+    });
+  }
+  updatePhotoreal(dt) {
+    const pr = this.photo;
+    if (!pr) return;
+    for (const t of this.world.tiles.values()) if (t.built && t.group && !t.group.userData.prDone) { this.applyPhotorealLook(true, t.group); t.group.userData.prDone = true; }
+    pr.update();
+    this.prT = (this.prT || 0) - dt;
+    if (this.prT <= 0 && pr.ready) {
+      this.prT = 0.3;
+      const v = this.veh, o = v.origin(new THREE.Vector3());
+      const grounded = this.kind !== 'heli' || (v.alt || 0) < 2.5;
+      if (grounded || !pr.offsetSet) {
+        const g = this.kind === 'boat' ? v.waterY ?? o.y : this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h;
+        if (pr.align(o.x, o.z, g, this.prSnap)) this.prSnap = false;
+      }
+      pr.setNight((this.env.night || 0) * 0.9);
+    }
+  }
   setDataView(on) {
+    if (on && this.photo) {
+      this.showToast('Turn off photorealistic 3D to see the real-vs-generated colours.', 3500);
+      return;
+    }
     this.dataView = on;
     terrainGlobals.uDataView.value = on ? 1 : 0;
     if (!this.dataMats) {
@@ -437,6 +553,7 @@ export class Game {
     if (live) this.simulate(dt);
     else if (!this.started) this.cinematic(dt);
     this.updateCamera(dt, false);
+    if (this.photo) this.updatePhotoreal(dt);
     this.env.update(live || !this.started ? dt : 0, this.camera, this.veh.pos);
     this.updateLights(dt);
     if (this.dataView) this.setDataViewNewTiles();
@@ -684,7 +801,11 @@ export class Game {
       this.lastNear = cam.near;
       cam.updateProjectionMatrix();
     }
-    cam.far = this.q.viewDist * 1.5 + 2000;
+    const far = this.photo ? 30000 : this.q.viewDist * 1.5 + 2000;
+    if (cam.far !== far) {
+      cam.far = far;
+      cam.updateProjectionMatrix();
+    }
   }
   render() {
     const r = this.renderer;
@@ -763,6 +884,8 @@ export class Game {
       headlights: this.headOn, streaming: !!this.world.loading, dataView: this.dataView, reverse: v.reverse, handbrake: false, kind: this.kind,
       toast: this.toast && performance.now() < this.toast.until ? this.toast.text : null,
       imagery: this.world.stats.imagery > 0,
+      photoreal: !!this.photo,
+      prAttrib: this.photo ? this.photo.attributions() : '',
     };
   }
   attachMinimap(canvas) {
@@ -802,7 +925,7 @@ export class Game {
   }
   mapStats() {
     const W = this.world;
-    return { ...W.stats, genHouses: W.genHouses, terrainNote: W.terrainNote, coast: W.coast, units: W.units, rules: W.rules, streaming: !!W.loading, source: W.mode };
+    return { ...W.stats, genHouses: W.genHouses, terrainNote: W.terrainNote, coast: W.coast, units: W.units, rules: W.rules, streaming: !!W.loading, source: W.mode, photoreal: !!this.photo, prError: this.prError || null };
   }
 
   dispose() {
@@ -812,6 +935,7 @@ export class Game {
     window.removeEventListener('orientationchange', this.resize);
     this.input?.dispose();
     if (this.audio?.ctx) this.audio.ctx.close();
+    if (this.photo) { this.photo.dispose(); this.photo = null; }
     this.world?.dispose();
     this.env?.dispose();
     this.renderer.dispose();

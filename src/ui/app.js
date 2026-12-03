@@ -27,9 +27,19 @@ const store = {
     try { localStorage.removeItem(k); } catch (e) { /* ignore */ }
   },
 };
+// Photorealistic 3D keys: kept only in this browser's storage and sent only to Google / Cesium.
+const PR_LABEL = { google: 'Google Maps API key', ion: 'Cesium ion token' };
+const prKeys = {
+  get(p) {
+    try { return (p && p !== 'off' && localStorage.getItem('nd.prkey.' + p)) || ''; } catch (e) { return ''; }
+  },
+  set(p, v) {
+    try { v ? localStorage.setItem('nd.prkey.' + p, v) : localStorage.removeItem('nd.prkey.' + p); } catch (e) { /* private mode */ }
+  },
+};
 const DEFAULTS = {
   quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
-  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8,
+  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: 'off',
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
 const SAMPLES = [
@@ -106,7 +116,8 @@ export function App() {
     abortRef.current = ac;
     try {
       const { Game } = await import('../game/game.js');
-      const g = new Game(stageRef.current, { quality: settings.quality, vehicle: settings.vehicle, color: settings.color || VEHICLES[settings.vehicle].color, settings });
+      const prKey = prKeys.get(settings.photoreal);
+      const g = new Game(stageRef.current, { quality: settings.quality, vehicle: settings.vehicle, color: settings.color || VEHICLES[settings.vehicle].color, settings, prKey });
       gameRef.current = g;
       if (window.__nd) window.__nd.game = g; // test hook
       g.on('error', (e) => { setError(e); setScreen('error'); });
@@ -421,6 +432,48 @@ function SettingsPanel({ settings, setSettings }) {
       <div className="field"><span className="fl">Speed units</span>
         <${Seg} value=${settings.units} options=${[['auto', 'Auto'], ['kmh', 'km/h'], ['mph', 'mph']]} onChange=${(v) => setSettings({ units: v })} />
       </div>
+      <${PhotorealSettings} settings=${settings} setSettings=${setSettings} />
+    </div>`;
+}
+function PhotorealSettings({ settings, setSettings }) {
+  const prov = settings.photoreal || 'off';
+  const [key, setKey] = useState(() => prKeys.get(prov));
+  const [show, setShow] = useState(false);
+  useEffect(() => setKey(prKeys.get(prov)), [prov]);
+  const save = (v) => {
+    setKey(v);
+    prKeys.set(prov, v.trim());
+  };
+  const site = location.host || 'this website';
+  return html`
+    <div className="field photoreal">
+      <span className="fl">Photorealistic 3D <small className="badge">Google Earth look</small></span>
+      <${Seg} value=${prov} options=${[['off', 'Off'], ['ion', 'Cesium ion (free)'], ['google', 'Google key']]} onChange=${(v) => setSettings({ photoreal: v })} />
+      <small className="hint">Real 3D buildings, trees and ground made from Google's aerial photos, like the 3D view in Google Maps. Needs your own key. It is saved only in this browser and sent only to ${prov === 'google' ? 'Google' : 'Cesium and Google'}, which also see which area's 3D tiles are downloaded (never the address you typed).</small>
+      ${prov !== 'off' && html`
+        <div className="key-row">
+          <input type=${show ? 'text' : 'password'} aria-label=${PR_LABEL[prov]} placeholder=${'Paste your ' + PR_LABEL[prov]} value=${key} autoComplete="off" spellCheck="false"
+            onInput=${(e) => save(e.target.value)} />
+          <button className="btn small" onClick=${() => setShow(!show)}>${show ? 'Hide' : 'Show'}</button>
+          ${key && html`<button className="btn small" onClick=${() => save('')}>Forget</button>`}
+        </div>
+        ${!key && html`<p className="note warn">Paste a key to turn this on. Until then you get the normal map view.</p>`}
+        <details className="howto"><summary>How to get ${prov === 'ion' ? 'a free Cesium ion token' : 'a Google Maps API key'}</summary>
+          ${prov === 'ion' ? html`
+            <ol>
+              <li>Make a free account at <a href="https://ion.cesium.com/signup" target="_blank" rel="noopener">ion.cesium.com</a>.</li>
+              <li>Open <b>Asset Depot</b>, find <b>Google Photorealistic 3D Tiles</b> and press <b>Add to my assets</b>.</li>
+              <li>Open <b>Access Tokens</b>, copy the <b>Default</b> token and paste it above.</li>
+            </ol>
+            <p>Cesium's free plan is for personal, non-commercial use and has a monthly limit.</p>` : html`
+            <ol>
+              <li>Open the <a href="https://console.cloud.google.com/google/maps-apis" target="_blank" rel="noopener">Google Cloud console</a> and make a project. Google asks for billing details; it includes a free monthly allowance.</li>
+              <li>Turn on the <b>Map Tiles API</b>.</li>
+              <li>Go to <b>Keys & Credentials</b> → <b>Create API key</b>. Restrict it to the Map Tiles API and to the website <b>${site}/*</b>.</li>
+              <li>Paste the key above.</li>
+            </ol>
+            <p>Each drive starts one 3D Tiles session. Check <a href="https://developers.google.com/maps/documentation/tile/usage-and-billing" target="_blank" rel="noopener">Google's pricing</a> and set a budget alert.</p>`}
+        </details>`}
     </div>`;
 }
 
@@ -470,12 +523,15 @@ function Ready({ place, stats, touch, portrait, onStart, onBack }) {
           <span className="fact real"><b>${s.buildings || 0}</b> mapped buildings</span>
           ${s.signals > 0 && html`<span className="fact real"><b>${s.signals}</b> traffic signals</span>`}
           ${s.trees > 0 && html`<span className="fact real"><b>${s.trees}</b> mapped trees</span>`}
-          ${s.imagery > 0 && html`<span className="fact real">Real aerial photo on ground & roofs${s.imgTrees ? html` · <b>${s.imgTrees}</b> trees placed from it` : ''}</span>`}
+          ${s.photoreal && html`<span className="fact real">Photorealistic 3D from Google</span>`}
+          ${s.imagery > 0 && !s.photoreal && html`<span className="fact real">Real aerial photo on ground & roofs${s.imgTrees ? html` · <b>${s.imgTrees}</b> trees placed from it` : ''}</span>`}
           ${s.genHouses > 0 && html`<span className="fact gen"><b>${s.genHouses}</b> generated houses (outlines missing from map)</span>`}
         </div>
         ${s.terrainNote && html`<p className="note">${s.terrainNote}</p>`}
+        ${s.prError && html`<p className="note warn">${s.prError}</p>`}
         ${s.source === 'tiles' && html`<p className="note warn">Loaded from the fast backup map (OpenFreeMap tiles of OpenStreetMap) because the detailed servers were slow. Streets and buildings are real; traffic lights, lanes, street lamps and individual trees aren't in this source, so those are generated.</p>`}
-        <p className="note">Building outlines, roads and junctions are real map data${s.imagery ? '; roof and ground colours come from the real aerial photo' : ''}. Wall colours, window styles, estimated heights, parked cars, traffic and pedestrians are generated.</p>
+        ${s.photoreal ? html`<p className="note">Buildings, trees and ground are Google's photorealistic 3D mesh, made from real aerial photos (up close it looks soft, like Google Earth). Your car drives on the real OpenStreetMap roads underneath; traffic and pedestrians are generated.</p>`
+          : html`<p className="note">Building outlines, roads and junctions are real map data${s.imagery ? '; roof and ground colours come from the real aerial photo' : ''}. Wall colours, window styles, estimated heights, parked cars, traffic and pedestrians are generated.</p>`}
         ${touch ? html`<p className="tip"><${Icon} d=${I.phone} size=${16} /> ${portrait ? 'Rotate your phone sideways to drive.' : 'Left thumb steers, right thumb drives. Hold brake to reverse.'}</p>`
           : html`<p className="tip keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>M</kbd> map · <kbd>L</kbd> lights · <kbd>Esc</kbd> pause</p>`}
         <div className="ready-actions">
@@ -538,7 +594,9 @@ function Hud({ game, touch, onPause, onMap }) {
       ${h.toast && html`<div className="toast">${h.toast}</div>`}
       ${h.streaming && html`<div className="streaming"><span className="spin"></span> Loading more streets…</div>`}
       ${h.dataView && html`<div className="legend"><span className="lg real"></span>From OpenStreetMap / real data <span className="lg gen"></span>Generated by the simulator<button onClick=${() => game.setDataView(false)}>Hide</button></div>`}
-      <div className="hud-attrib">© OpenStreetMap${h.imagery ? ' · Imagery © Esri, Maxar' : ''}</div>
+      ${h.photoreal
+        ? html`<div className="hud-attrib pr"><span className="g-logo">Google</span>${h.prAttrib ? ' ' + h.prAttrib : ''} · © OpenStreetMap</div>`
+        : html`<div className="hud-attrib">© OpenStreetMap${h.imagery ? ' · Imagery © Esri, Maxar' : ''}</div>`}
       ${!touch && hints && html`<div className="keyhint"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>R</kbd> reset · <kbd>Esc</kbd> pause</div>`}
     </div>`;
 }
@@ -627,7 +685,26 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
   const [veh, setVeh] = useState({ key: game.vKey, color: game.color });
   const [dataView, setDataView] = useState(game.dataView);
   const [q, setQ] = useState(game.qKey);
+  const [photo, setPhoto] = useState(!!game.photo);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const stats = game.mapStats();
+  useEffect(() => game.on('photoreal', (on) => setPhoto(!!on)), [game]);
+  const prProv = settings.photoreal && settings.photoreal !== 'off' ? settings.photoreal : prKeys.get('ion') ? 'ion' : prKeys.get('google') ? 'google' : null;
+  const prKey = prKeys.get(prProv);
+  const togglePhoto = async (on) => {
+    if (!on) {
+      game.disablePhotoreal();
+      setPhoto(false);
+      setSettings({ photoreal: 'off' });
+      return;
+    }
+    if (!prKey) return;
+    setPhotoBusy(true);
+    const ok = await game.enablePhotoreal(prProv, prKey);
+    setPhotoBusy(false);
+    setPhoto(ok);
+    if (ok) setSettings({ photoreal: prProv });
+  };
   useEffect(() => game.on('env', setEnv), [game]);
   const hh = Math.floor(env.hours), mm = Math.floor((env.hours - hh) * 60);
   return html`
@@ -678,10 +755,13 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               <${Seg} value=${q} options=${Object.entries(QUALITY).map(([k, x]) => [k, x.label])} onChange=${(v) => { game.setQuality(v); setQ(v); setSettings({ quality: v }); }} />
               <small className="hint">${QDESC[q]} Tree density and terrain detail apply to newly loaded areas.</small>
             </div>
+            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses your " + PR_LABEL[prProv] + '.' : 'Add a free Cesium ion token or a Google Maps API key under Graphics & world on the start screen first.'}
+              value=${photo} onChange=${(v) => (prKey || !v) && !photoBusy && togglePhoto(v)} />
             <p className="hint">Frame rate: ${game.fps.toFixed(0)} fps. Resolution adapts automatically to keep driving smooth.</p>
           `}
           ${tab === 'data' && html`
-            <${Toggle} label="Show real vs generated" hint="Blue = OpenStreetMap / real data, orange = generated" value=${dataView} onChange=${(v) => { game.setDataView(v); setDataView(v); }} />
+            ${photo && html`<p className="note">Photorealistic 3D is on: buildings, trees and ground are Google's 3D mesh made from real aerial photos. The car drives on the OpenStreetMap roads below it. Map data colours need it turned off (Graphics tab).</p>`}
+            <${Toggle} label="Show real vs generated" hint="Blue = OpenStreetMap / real data, orange = generated" value=${dataView} onChange=${(v) => { game.setDataView(v); setDataView(game.dataView); }} />
             <div className="stats">
               <div><h3>From real data</h3><ul>
                 <li><b>${stats.roadsKm.toFixed(1)} km</b> of streets, lanes, one-ways, junctions and bridges (OpenStreetMap)</li>
@@ -701,7 +781,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               </ul></div>
             </div>
             <p className="hint">Source: ${stats.source === 'tiles' ? 'OpenFreeMap vector tiles (fast backup) — no signal, lane, lamp or tree details' : 'OpenStreetMap via the Overpass API (full detail)'}</p>
-            <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${stats.source === 'tiles' ? html` · Tiles: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles` : ''} · Elevation: Terrain Tiles on AWS${stats.imagery ? ' · Imagery © Esri, Maxar, Earthstar Geographics' : ''}</p>
+            <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${stats.source === 'tiles' ? html` · Tiles: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles` : ''} · Elevation: Terrain Tiles on AWS${stats.imagery ? ' · Imagery © Esri, Maxar, Earthstar Geographics' : ''}${photo ? ' · Photorealistic 3D: Google' + (game.photo && game.photo.attributions() ? ' (' + game.photo.attributions() + ')' : '') : ''}</p>
           `}
         </div>
         <div className="modal-foot"><button className="btn ghost" onClick=${onExit}>Exit to menu</button></div>

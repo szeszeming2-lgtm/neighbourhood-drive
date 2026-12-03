@@ -477,6 +477,7 @@ export class World {
     });
     group.add(props.group);
     for (const s of props.colliders.segs) this.addSeg(t, s);
+    for (const s of props.colliders.carSegs) this.addSeg(t, s, true);
     for (const c of props.colliders.circles) this.addCircle(t, c[0], c[1], c[2]);
     t.props = props;
     t.lamps = props.lamps;
@@ -526,8 +527,8 @@ export class World {
   bbOverlap(bb, t, m) {
     return !(bb[2] < t.minX - m || bb[0] > t.minX + T + m || bb[3] < t.minZ - m || bb[1] > t.minZ + T + m);
   }
-  addSeg(t, s) {
-    const it = { t: 0, ax: s[0], az: s[1], bx: s[2], bz: s[3], tile: t.key };
+  addSeg(t, s, soft = false) {
+    const it = { t: 0, ax: s[0], az: s[1], bx: s[2], bz: s[3], tile: t.key, soft };
     this.colliders.insert(it, Math.min(s[0], s[2]), Math.min(s[1], s[3]), Math.max(s[0], s[2]), Math.max(s[1], s[3]));
     t.colliderItems.push(it);
   }
@@ -998,8 +999,10 @@ export class World {
     for (const o of offs) {
       const cx = origin.x + fwd.x * o, cz = origin.z + fwd.z * o;
       let best = null;
+      const onlySolid = !!this.photoreal;
       this.colliders.query(cx - r, cz - r, cx + r, cz + r, (it) => {
         let nx, nz, d, px, pz;
+        if (onlySolid && (it.soft || it.t === 1)) return; // generated props/parked cars aren't in the photo mesh
         if (it.t === 0) {
           const q = segDist(cx, cz, it.ax, it.az, it.bx, it.bz);
           if (q.d >= r) return;

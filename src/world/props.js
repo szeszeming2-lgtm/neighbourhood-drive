@@ -105,7 +105,7 @@ export function buildProps(ctx) {
   const { net, edges, nodes, heightAt, rules, quality, realNodes, driveways, canPlace, tileKey, barriers, parkingLots, speedUnits } = ctx;
   const k = kit();
   const group = new THREE.Group();
-  const colliders = { segs: [], circles: [] };
+  const colliders = { segs: [], circles: [], carSegs: [] };
   const lamps = []; // world positions of lamp heads
   const signals = [];
   const side = rules.leftHand ? -1 : 1;
@@ -396,7 +396,7 @@ export function buildProps(ctx) {
     const ux = Math.sin(heading), uz = Math.cos(heading);
     const hl = T.len / 2, hw = T.width / 2;
     const c = [[-hw, -hl], [hw, -hl], [hw, hl], [-hw, hl]].map(([a, b]) => [x + uz * a + ux * b, z - ux * a + uz * b]);
-    for (let i = 0; i < 4; i++) colliders.segs.push([c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]]);
+    for (let i = 0; i < 4; i++) colliders.carSegs.push([c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]]);
   };
   for (const e of edges) {
     for (const sideKey of ['r', 'l']) {

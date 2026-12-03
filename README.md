@@ -28,6 +28,7 @@ connection is required (the map data is online anyway).
 | Window/door/garage styles, colours, untagged heights and roofs | simulator | generated |
 | Sidewalks where untagged, street & yard trees, extra lamps, driveways, parked cars, traffic, pedestrians | simulator | generated |
 | Houses where the map has streets but no building outlines (toggle) | simulator | generated |
+| Photorealistic 3D buildings, trees and ground (optional, needs your key) | Google Photorealistic 3D Tiles, directly or via Cesium ion | real 3D mesh made from aerial photos |
 
 When the Overpass servers are too slow (over ~16 s), the app switches to **OpenFreeMap vector tiles**
 (OpenMapTiles schema, built from OpenStreetMap). Streets, names and buildings stay real; signals, lanes, lamps and
@@ -36,6 +37,16 @@ generated** (or key **V**) colours real data blue and generated scenery orange.
 
 The address is only sent to the search service. It is never put in a link, and is stored only if the user turns on
 "Remember recent locations on this device" (localStorage).
+
+## Photorealistic 3D (Google Earth look)
+
+Start screen → **Graphics & world → Photorealistic 3D**. Pick **Cesium ion (free)** or **Google key** and paste your own
+token/key (the guide in the app shows how to get one). The key is kept only in this browser's localStorage and is sent
+only to Cesium / Google. The city is then Google's photogrammetry mesh (rendered with
+[3d-tiles-renderer](https://github.com/NASA-AMMOS/3DTilesRendererJS)); the car still drives on the OpenStreetMap road
+graph and terrain underneath, and the mesh is fitted to that ground under the car every 0.3 s. If the key is refused the
+app says why and shows the normal map. It can be switched on or off in **Pause → Graphics**. Up close the mesh looks soft
+(like Google Earth); from above it matches the satellite view.
 
 ## Vehicles
 
@@ -54,7 +65,7 @@ motorbike, helicopter (lands on roofs) and speedboat (launches on the nearest op
 
 - `src/geo/` — projection, geocoding, Overpass (hedged requests across mirrors), vector-tile fallback, elevation.
 - `src/world/` — road graph + junction geometry (`roads.js`), road meshes, terrain + land-cover splat, buildings
-  (facade shader), trees/water, street furniture, tile streaming (`world.js`).
+  (facade shader), trees/water, street furniture, tile streaming (`world.js`), Google 3D Tiles (`photoreal.js`).
 - `src/vehicle/` — car models, rigid-body physics (raycast suspension, slip tyres, gearbox), synthesized audio.
 - `src/sim/` — traffic AI (lanes, signals, stop/give-way, IDM following) and pedestrians.
 - `src/game/` — renderer/loop/cameras, input, minimap; `src/ui/` — React screens (htm templates).
@@ -70,5 +81,7 @@ python3 tests/tiles1.py              # vector-tile fallback source
 python3 tests/vehicles1.py           # every vehicle: drive, fly, land, boat or no-water message
 python3 tests/boat1.py               # speedboat on Sydney Harbour
 python3 tests/live1.py               # smoke test of the published site
+python3 tests/photo1.py              # photorealistic 3D pipeline with a public 3D Tiles sample (no key)
+python3 tests/photo2.py              # photorealistic 3D settings, key kept local, refused key falls back
 python3 tests/look.py                # screenshots: street, aerial, junction, night, rain, golden hour, cockpit
 ```

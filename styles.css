@@ -303,3 +303,18 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .is-touch .hud-attrib { left: auto; right: calc(50% + 70px); transform: none; }
 .stick { width: min(34vh, 170px); height: min(34vh, 170px); border-radius: 50%; border: 3px solid rgba(255,255,255,0.6); background: rgba(10,15,22,0.35); display: grid; place-items: center; pointer-events: none; }
 .stick i { width: 38%; height: 38%; border-radius: 50%; background: rgba(255,255,255,0.75); display: block; transition: transform .05s linear; }
+
+/* photorealistic 3D settings */
+.photoreal { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 4px; }
+.badge { font-size: 11px; font-weight: 600; color: #7dd3fc; background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: 1px; }
+.key-row { display: flex; gap: 8px; margin-top: 10px; }
+.key-row input { flex: 1; min-width: 0; background: rgba(0,0,0,0.3); border: 1px solid var(--line); border-radius: 10px; color: var(--text); padding: 9px 12px; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }
+.key-row input:focus { border-color: rgba(56,189,248,0.7); }
+.btn.small { padding: 8px 12px; font-size: 13px; }
+.howto { margin-top: 8px; font-size: 13px; color: var(--muted); }
+.howto summary { cursor: pointer; color: #7dd3fc; }
+.howto ol { margin: 8px 0 6px; padding-left: 20px; line-height: 1.5; }
+.howto p { margin: 4px 0; }
+.howto a { color: #7dd3fc; }
+.hud-attrib.pr { font-size: 10px; }
+.g-logo { font: 600 12px/1 'Product Sans', Arial, sans-serif; color: #fff; letter-spacing: 0.2px; }
