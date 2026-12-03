@@ -52,6 +52,8 @@ export class Photoreal {
     this.group = tiles.group;
     this.offset = 0;
     this.offsetSet = false;
+    this.pend = null;
+    this.pendN = 0;
     this.mats = new Set();
     this.night = 0;
     this.ready = false;
@@ -129,7 +131,19 @@ export class Photoreal {
     ys.sort((a, b) => a - b);
     const g = ys[1];
     const target = this.offset + (ourGround - g);
-    if (!snap && this.offsetSet && Math.abs(target - this.offset) > 2.5) return false;
+    if (!snap && this.offsetSet && Math.abs(target - this.offset) > 2.5) {
+      // A big jump is either a passing obstacle (ignore it) or sharper tiles replacing a rough
+      // first version (follow it): accept it once three readings in a row agree.
+      if (this.pend !== null && Math.abs(target - this.pend) < 0.8) this.pendN++;
+      else {
+        this.pend = target;
+        this.pendN = 1;
+      }
+      if (this.pendN < 3) return false;
+      snap = true;
+    }
+    this.pend = null;
+    this.pendN = 0;
     this.offset = snap || !this.offsetSet ? target : lerp(this.offset, target, 0.35);
     this.offsetSet = true;
     this.group.matrix.copy(this.base);

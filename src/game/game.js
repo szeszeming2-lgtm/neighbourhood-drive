@@ -827,7 +827,9 @@ export class Game {
         this.car.group.visible = vis;
       }
     }
-    if (this.composer && this.q.bloom) {
+    // photo mode renders straight to the screen: the bloom chain's output pass would tone-map
+    // Google's photos (which already carry real light) and darken them
+    if (this.composer && this.q.bloom && !this.photo) {
       this.bloom.strength = 0.18 + (this.env.night || 0) * 0.5;
       this.composer.render();
     } else r.render(this.scene, this.camera);

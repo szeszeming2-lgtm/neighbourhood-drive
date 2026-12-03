@@ -48,6 +48,16 @@ try:
     check('raycast hits the photo mesh', gy is not None and gy > 50, gy)
     al = b.js(f"(() => {{ const p = {G}.photo; const ok = p.align(0, 0, 500, true); return [ok, p.offset, p.groundAt(0, 0, 3000)]; }})()")
     check('align moves the mesh to our ground', al[0] and abs(al[2] - 500) < 40, al)  # grid's 2nd-lowest point lands on 500
+    # a rough first fit that's 5 m off is corrected once three readings agree (sharper tiles arriving)
+    fx = b.js(f"""(() => {{ const p = {G}.photo; const good = p.offset; p.offset += 5; p.group.matrix.elements[13] += 5; p.group.updateMatrixWorld(true); const r = [];
+      for (let i = 0; i < 3; i++) r.push(p.align(0, 0, 500, false));
+      return [r, +(p.offset - good).toFixed(2)]; }})()""")
+    check('big offset error is corrected after 3 agreeing readings', fx[0] == [False, False, True] and abs(fx[1]) < 0.5, fx)
+    # one odd reading (a passing obstacle) is ignored
+    fy = b.js(f"""(() => {{ const p = {G}.photo; const good = p.offset; const a = p.align(0, 0, 508, false); const b2 = p.align(0, 0, 500, false); return [a, +(p.offset - good).toFixed(2)]; }})()""")
+    check('single odd reading ignored', fy[0] is False and abs(fy[1]) < 0.5, fy)
+    rendered = b.js(f"(() => {{ const g = {G}; let used = false; const c = g.composer; if (!c) return 'no composer'; const orig = c.render; c.render = function () {{ used = true; return orig.apply(this, arguments); }}; g.render(); c.render = orig; return used; }})()")
+    check('photo mode skips the bloom/tone-map chain', rendered in (False, 'no composer'), rendered)
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)
