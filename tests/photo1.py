@@ -19,6 +19,7 @@ try:
     ok = b.js(f"{G}.enablePhotoreal('url', {json.dumps(SAMPLE)})")
     print('enable ->', ok, round(time.time() - t0, 1), 's')
     check('photoreal starts', ok is True)
+    b.js(f"{G}.setPhotoHybrid(false)")  # the hybrid replaces everything near the car; it has its own checks below
     time.sleep(3)
     st = b.js(f"""(() => {{ const g = {G}, p = g.photo; if (!p) return null;
       const THREE = p.group.matrixWorld.constructor; 
@@ -154,6 +155,7 @@ try:
     check('clean streets off hides our parked cars and stops clearing', pc == [0, 0], pc)
     b.js(f"{G}.setPhotoClean(true)")
     # ---- hybrid: crisp game buildings near the car, Google's beyond ----
+    b.js(f"{G}.setPhotoHybrid(true)"); time.sleep(0.5)
     hy = b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo, W = g.world, o = g.veh.origin();
       const hidden = []; p.group.traverse(x => {{ if (x.isMesh && x.visible) {{ hidden.push(x); x.visible = false; }} }}); // the sample dragon floats over here
       let near = null, far = null;
@@ -170,7 +172,8 @@ try:
       g.prCutFrozen = true; p.setCut(o, o, 0, false);
       const gl = g.renderer.getContext();
       const look = (x, y, z) => {{ g.debugCam = {{ pos: new THREE.Vector3(x + 0.01, y + 14, z + 0.01), target: new THREE.Vector3(x, y, z) }}; g.updateCamera(0.016, true); g.render(); const a = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [...a]; }};
-      const st = {{ on: g.photoHybrid, bReady: !!(g.roadMask && g.roadMask.bReady), wallsShown: 0 }};
+      const st = {{ on: g.photoHybrid, R: +p.uni.uPrHyb.value.z.toFixed(1), wallsShown: 0, treesHyb: 0 }};
+      W.group.traverse(x => {{ if (x.isInstancedMesh && x.visible && x.material && x.material.userData && x.material.userData.hyb) st.treesHyb++; }});
       W.group.traverse(x => {{ if (x.name === 'walls' && x.visible) st.wallsShown++; }});
       st.nearOn = look(near.c[0], yN, near.c[1]); st.farOn = look(far.c[0], yF, far.c[1]);
       g.setPhotoHybrid(false); g.render();
@@ -184,10 +187,11 @@ try:
     if 'err' in hy:
         check('hybrid test found buildings near and far', False, hy)
     else:
-        check('hybrid on by default, footprints mapped, game buildings shown', hy['on'] and hy['bReady'] and hy['wallsShown'] > 0, hy)
+        check('hybrid on by default, game buildings and trees shown near the car', hy['on'] and hy['R'] > 30 and hy['wallsShown'] > 0 and hy['treesHyb'] > 0, hy)
         check("Google's building near the car replaced by the game's", not red(hy['nearOn']), hy['nearOn'])
         check("Google's buildings far away stay", red(hy['farOn']), hy['farOn'])
         check("switching it off brings Google's back and hides ours", red(hy['nearOff']) and hy['wallsShown'] == -1 or red(hy['nearOff']), hy['nearOff'])
+    b.js(f"{G}.setPhotoHybrid(false)")
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)

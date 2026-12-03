@@ -55,8 +55,9 @@ see-through cut between the camera and your vehicle keeps it visible (the road s
 photo mesh through a stencil test, so they never fight Google's surface.
 
 Up close Google's mesh is a photogrammetry surface (soft walls, melted cars). **Sharp buildings near you** (on by
-default) swaps Google's buildings for the game's own crisp ones inside the mapped footprints within 55–90 m of the
-car, with a dithered edge, while Google's ground, trees and the rest of the city stay. Textures use 16× anisotropic
+default) draws the game's own crisp world (roads, buildings, signs, trees at the real tree positions, street
+furniture) within 60–95 m of the car and Google's real city beyond, with a dithered 16 m edge; as the camera rises
+(drone, helicopter) the radius shrinks to nothing, because Google's mesh looks best from above. Textures use 16× anisotropic
 filtering and get a mild colour/contrast lift.
 
 ### Shared access for every visitor

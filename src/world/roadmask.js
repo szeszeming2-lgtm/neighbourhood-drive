@@ -50,34 +50,6 @@ export class RoadMask {
     this.sScene = new THREE.Scene();
     this.sScene.overrideMaterial = this.mat;
     this.surfReady = false;
-    // footprints of the mapped buildings (hybrid mode swaps Google's walls for ours inside them)
-    this.brt = new THREE.WebGLRenderTarget(size, size, {
-      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: true, stencilBuffer: false,
-    });
-    this.brt.texture.colorSpace = THREE.NoColorSpace;
-    this.bScene = new THREE.Scene();
-    this.bReady = false;
-  }
-  renderBuildings(world) {
-    if (!this.ready) return;
-    const S = this.bScene, half = this.W / 2 + 20, cx = this.cx, cz = this.cz;
-    S.clear();
-    for (const t of world.tiles.values()) {
-      if (!t.built || !t.group) continue;
-      if (t.minX > cx + half || t.minX + T < cx - half || t.minZ > cz + half || t.minZ + T < cz - half) continue;
-      t.group.traverse((o) => {
-        if (!o.isMesh || o.userData.dataCat === 'gen' || !/^(walls|roofs|flatroofs)$/.test(o.name)) return;
-        const p = new THREE.Mesh(o.geometry, this.mat);
-        p.matrixAutoUpdate = false;
-        p.matrix.copy(o.matrixWorld);
-        p.matrixWorld.copy(o.matrixWorld);
-        p.frustumCulled = false;
-        S.add(p);
-      });
-    }
-    this._draw(this.brt, S);
-    S.clear();
-    this.bReady = true;
   }
   _draw(target, scene) {
     const r = this.renderer;
@@ -146,7 +118,6 @@ export class RoadMask {
   dispose() {
     this.rt.dispose();
     this.srt.dispose();
-    this.brt.dispose();
     this.mat.dispose();
   }
 }

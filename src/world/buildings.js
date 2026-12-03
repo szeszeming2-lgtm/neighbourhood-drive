@@ -10,16 +10,36 @@ export const facadeGlobals = { uNight: { value: 0 } };
 // Hybrid photorealistic mode: the game's own buildings are drawn only near the car (Google's beyond).
 // uHyb = (carX, carZ, radius, on). The 12 m dithered edge is the exact complement of the photo shader's.
 export const hybridGlobals = { uHyb: { value: new THREE.Vector4(0, 0, 0, 0) } };
+export const HYB_EDGE = 16; // metres of dithered blend at the edge of the radius
 export function hybridize(sh) {
   sh.uniforms.uHyb = hybridGlobals.uHyb;
-  sh.vertexShader = 'varying vec3 vHybW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (m) => m + '\n  vHybW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.vertexShader = 'varying vec3 vHybW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (m) => m + `
+  {
+    vec4 hybP = vec4(transformed, 1.0);
+    #ifdef USE_INSTANCING
+      hybP = instanceMatrix * hybP;
+    #endif
+    vHybW = (modelMatrix * hybP).xyz;
+  }`);
   sh.fragmentShader = 'uniform vec4 uHyb;\nvarying vec3 vHybW;\n' + sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (m) => m + `
   if (uHyb.w > 0.5) {
     float hybD = distance(vHybW.xz, uHyb.xy);
-    float hybE = smoothstep(uHyb.z - 12.0, uHyb.z, hybD);
+    float hybE = smoothstep(uHyb.z - ${HYB_EDGE.toFixed(1)}, uHyb.z, hybD);
     if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < hybE) discard;
   }
 `);
+}
+// Add the near-the-car limit to any standard material (chained with its own shader hook).
+export function hybridizeMaterial(m) {
+  if (!m || m.userData.hyb) return;
+  m.userData.hyb = true;
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+  m.onBeforeCompile = function (sh, r) {
+    if (prev) prev.call(this, sh, r);
+    if (!sh.vertexShader.includes('vHybW')) hybridize(sh);
+  };
+  m.customProgramCacheKey = function () { return (prevKey ? prevKey.call(this) : '') + '|hyb'; };
+  m.needsUpdate = true;
 }
 
 const HOUSE = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'residential', 'cabin', 'farm', 'hut', 'static_caravan', 'villa', 'duplex', 'townhouse']);
