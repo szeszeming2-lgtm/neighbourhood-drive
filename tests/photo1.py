@@ -155,7 +155,7 @@ try:
     check('clean streets off hides our parked cars and stops clearing', pc == [0, 0], pc)
     b.js(f"{G}.setPhotoClean(true)")
     # ---- hybrid: crisp game buildings near the car, Google's beyond ----
-    b.js(f"{G}.setPhotoHybrid(true)"); time.sleep(0.5)
+    b.js(f"{G}.setPhotoHybrid(true); {G}.hybRFixed = 75"); time.sleep(0.5)  # fixed radius: the test camera looks from high up
     hy = b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo, W = g.world, o = g.veh.origin();
       const hidden = []; p.group.traverse(x => {{ if (x.isMesh && x.visible) {{ hidden.push(x); x.visible = false; }} }}); // the sample dragon floats over here
       let near = null, far = null;
@@ -191,7 +191,7 @@ try:
         check("Google's building near the car replaced by the game's", not red(hy['nearOn']), hy['nearOn'])
         check("Google's buildings far away stay", red(hy['farOn']), hy['farOn'])
         check("switching it off brings Google's back and hides ours", red(hy['nearOff']) and hy['wallsShown'] == -1 or red(hy['nearOff']), hy['nearOff'])
-    b.js(f"{G}.setPhotoHybrid(false)")
+    b.js(f"{G}.setPhotoHybrid(false); {G}.hybRFixed = undefined")
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)

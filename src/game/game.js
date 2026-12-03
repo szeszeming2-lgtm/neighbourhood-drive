@@ -641,7 +641,7 @@ export class Game {
     if (this.photoHybrid) {
       const R0 = this.qKey === 'ultra' ? 95 : this.qKey === 'low' ? 60 : 75;
       const camUp = this.camera.position.y - street;
-      const R = R0 * (1 - THREE.MathUtils.smoothstep(camUp, 14, 45));
+      const R = this.hybRFixed ?? R0 * (1 - THREE.MathUtils.smoothstep(camUp, 9, 28)); // hybRFixed: test hook
       hybridGlobals.uHyb.value.set(o.x, o.z, R, 1);
       pr.setHybrid(o.x, o.z, R, true);
     }
