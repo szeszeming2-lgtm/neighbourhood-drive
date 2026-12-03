@@ -29,9 +29,18 @@ const store = {
 };
 // Photorealistic 3D keys: kept only in this browser's storage and sent only to Google / Cesium.
 const PR_LABEL = { google: 'Google Maps API key', ion: 'Cesium ion token' };
+// A token the website owner put in site-config.js: shared by every visitor (Cesium ion only).
+const SITE_ION = typeof (window.ND_SITE || {}).ionToken === 'string' ? window.ND_SITE.ionToken.trim() : '';
 const prKeys = {
+  // the visitor's own key, else the site's shared one
   get(p) {
+    return prKeys.own(p) || (p === 'ion' ? SITE_ION : '');
+  },
+  own(p) {
     try { return (p && p !== 'off' && localStorage.getItem('nd.prkey.' + p)) || ''; } catch (e) { return ''; }
+  },
+  shared(p) {
+    return p === 'ion' && !!SITE_ION && !prKeys.own(p);
   },
   set(p, v) {
     try { v ? localStorage.setItem('nd.prkey.' + p, v) : localStorage.removeItem('nd.prkey.' + p); } catch (e) { /* private mode */ }
@@ -39,7 +48,7 @@ const prKeys = {
 };
 const DEFAULTS = {
   quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
-  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: 'off', prClean: true,
+  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: true,
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
 const SAMPLES = [
@@ -70,7 +79,15 @@ const I = {
 };
 
 export function App() {
-  const [settings, setSettingsRaw] = useState(() => ({ ...DEFAULTS, ...store.get('nd.settings.v1', {}) }));
+  const [settings, setSettingsRaw] = useState(() => {
+    const s = { ...DEFAULTS, ...store.get('nd.settings.v1', {}) };
+    // the first time a shared token appears, switch photorealistic 3D on once (visitors can turn it off)
+    if (SITE_ION && !store.get('nd.site.ion.on', false)) {
+      if (!s.photoreal || s.photoreal === 'off') s.photoreal = 'ion';
+      store.set('nd.site.ion.on', true);
+    }
+    return s;
+  });
   const setSettings = (patch) => setSettingsRaw((s) => {
     const n = { ...s, ...patch };
     store.set('nd.settings.v1', n);
@@ -119,7 +136,7 @@ export function App() {
     try {
       const { Game } = await import('../game/game.js');
       const prKey = prKeys.get(settings.photoreal);
-      const g = new Game(stageRef.current, { quality: settings.quality, vehicle: settings.vehicle, color: settings.color || VEHICLES[settings.vehicle].color, settings, prKey });
+      const g = new Game(stageRef.current, { quality: settings.quality, vehicle: settings.vehicle, color: settings.color || VEHICLES[settings.vehicle].color, settings, prKey, prShared: prKeys.shared(settings.photoreal) });
       gameRef.current = g;
       if (window.__nd) window.__nd.game = g; // test hook
       g.on('error', (e) => { setError(e); setScreen('error'); });
@@ -441,9 +458,10 @@ function SettingsPanel({ settings, setSettings }) {
 }
 function PhotorealSettings({ settings, setSettings }) {
   const prov = settings.photoreal || 'off';
-  const [key, setKey] = useState(() => prKeys.get(prov));
+  const [key, setKey] = useState(() => prKeys.own(prov));
   const [show, setShow] = useState(false);
-  useEffect(() => setKey(prKeys.get(prov)), [prov]);
+  useEffect(() => setKey(prKeys.own(prov)), [prov]);
+  const shared = prov === 'ion' && !!SITE_ION && !key;
   const save = (v) => {
     setKey(v);
     prKeys.set(prov, v.trim());
@@ -456,12 +474,13 @@ function PhotorealSettings({ settings, setSettings }) {
       <small className="hint">Real 3D buildings, trees and ground made from Google's aerial photos, like the 3D view in Google Maps. Needs your own key. It is saved only in this browser and sent only to ${prov === 'google' ? 'Google' : 'Cesium and Google'}, which also see which area's 3D tiles are downloaded (never the address you typed).</small>
       ${prov !== 'off' && html`
         <div className="key-row">
-          <input type=${show ? 'text' : 'password'} aria-label=${PR_LABEL[prov]} placeholder=${'Paste your ' + PR_LABEL[prov]} value=${key} autoComplete="off" spellCheck="false"
+          <input type=${show ? 'text' : 'password'} aria-label=${PR_LABEL[prov]} placeholder=${(SITE_ION && prov === 'ion' ? 'Optional: your own ' : 'Paste your ') + PR_LABEL[prov]} value=${key} autoComplete="off" spellCheck="false"
             onInput=${(e) => save(e.target.value)} />
           <button className="btn small" onClick=${() => setShow(!show)}>${show ? 'Hide' : 'Show'}</button>
           ${key && html`<button className="btn small" onClick=${() => save('')}>Forget</button>`}
         </div>
-        ${!key && html`<p className="note warn">Paste a key to turn this on. Until then you get the normal map view.</p>`}
+        ${shared && html`<p className="note ok">On for everyone: this website shares its access, so there's nothing to paste. If it ever runs out for the month, add your own free token above.</p>`}
+        ${!key && !shared && html`<p className="note warn">Paste a key to turn this on. Until then you get the normal map view.</p>`}
         <${Toggle} label="Clean streets" hint="Google's 3D turns real parked cars and people into melted lumps. This clears them off the roads and shows tidy 3D parked cars instead." value=${settings.prClean !== false} onChange=${(v) => setSettings({ prClean: v })} />
         <details className="howto"><summary>How to get ${prov === 'ion' ? 'a free Cesium ion token' : 'a Google Maps API key'}</summary>
           ${prov === 'ion' ? html`
@@ -823,7 +842,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               <${Seg} value=${q} options=${Object.entries(QUALITY).map(([k, x]) => [k, x.label])} onChange=${(v) => { game.setQuality(v); setQ(v); setSettings({ quality: v }); }} />
               <small className="hint">${QDESC[q]} Tree density and terrain detail apply to newly loaded areas.</small>
             </div>
-            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses your " + PR_LABEL[prProv] + '.' : 'Add a free Cesium ion token or a Google Maps API key under Graphics & world on the start screen first.'}
+            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + '.') : 'Add a free Cesium ion token or a Google Maps API key under Graphics & world on the start screen first.'}
               value=${photo} onChange=${(v) => (prKey || !v) && !photoBusy && togglePhoto(v)} />
             ${photo && html`<${Toggle} label="Clean streets" hint="Clears Google's melted cars and people off the roads and shows tidy 3D parked cars instead" value=${clean} onChange=${(v) => { game.setPhotoClean(v); setClean(v); setSettings({ prClean: v }); }} />`}
             <p className="hint">Frame rate: ${game.fps.toFixed(0)} fps. Resolution adapts automatically to keep driving smooth.</p>

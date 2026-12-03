@@ -25,8 +25,12 @@ const CAM_LABEL = { chase: 'Chase camera', far: 'Far chase camera', drone: 'Dron
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 // A plain-words reason when the photorealistic 3D source refuses to load.
-function photorealError(provider, m) {
+function photorealError(provider, m, shared = false) {
   const raw = String(m || '');
+  if (shared) {
+    return "Photorealistic 3D didn't load: this website's shared access was refused or has run out for now. " +
+      'You can add your own free Cesium ion token under Graphics & world. Showing the normal map.';
+  }
   const code = (raw.match(/\b([45]\d\d)\b/) || [])[1];
   const who = provider === 'ion' ? 'Cesium ion' : provider === 'google' ? 'Google' : 'The 3D tiles server';
   const what = provider === 'ion' ? 'token' : 'key';
@@ -481,7 +485,7 @@ export class Game {
       try {
         pr = new mod.Photoreal({
           provider, key, lat: this.place.lat, lon: this.place.lon, camera: this.camera, renderer: this.renderer, quality: this.q,
-          onError: (m) => finish(false, photorealError(provider, m)),
+          onError: (m) => finish(false, photorealError(provider, m, this.opts.prShared && key === this.opts.prKey)),
           onReady: () => setTimeout(() => finish(true), 0),
         });
       } catch (e) {

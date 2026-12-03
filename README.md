@@ -54,6 +54,13 @@ see-through cut between the camera and your vehicle keeps it visible (the road s
 (`src/world/roadmask.js`) and shows tidy 3D parked cars instead. Our own ground and roads fill any holes in the
 photo mesh through a stencil test, so they never fight Google's surface.
 
+### Shared access for every visitor
+
+`site-config.js` can hold one Cesium ion token (`ionToken`) that all visitors share, so photorealistic 3D is on
+by default with nothing to paste. It is public in the page source, so use a token made for this site only:
+scope `assets:read`, asset "Google Photorealistic 3D Tiles", Allowed URLs `https://szeszeming2-lgtm.github.io`.
+It spends the token owner's free monthly allowance; visitors can still paste their own token, which wins.
+
 ## Buildings
 
 Facade styles (shader in `src/world/buildings.js`): siding, brick, render, glass office, industrial, shopfront,
@@ -105,6 +112,7 @@ python3 tests/boat1.py               # speedboat on Sydney Harbour
 python3 tests/live1.py               # smoke test of the published site
 python3 tests/photo1.py              # photorealistic 3D pipeline with a public 3D Tiles sample (no key)
 python3 tests/photo2.py              # photorealistic 3D settings, key kept local, refused key falls back
+python3 tests/photo3.py              # shared site token: on by default, clear fallback, off without one
 python3 tests/signs1.py              # shop signs with real names (Notting Hill), brick+siding style
 python3 tests/look_photo.py          # drone-angle golden-hour screenshot of a brick+siding building
 python3 tests/earth1.py              # Earth view: globe, drag, zoom, search, pick, fly home, drive somewhere new
