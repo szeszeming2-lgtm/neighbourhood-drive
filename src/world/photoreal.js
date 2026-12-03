@@ -2,7 +2,10 @@
 // 3D Tiles renderer, with the user's own Google Maps API key or Cesium ion token.
 import * as THREE from 'three';
 import { TilesRenderer } from '3d-tiles-renderer';
-import { GoogleCloudAuthPlugin, CesiumIonAuthPlugin, TileCompressionPlugin, TilesFadePlugin, GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
+import { GoogleCloudAuthPlugin, CesiumIonAuthPlugin, TileCompressionPlugin, TilesFadePlugin, GLTFExtensionsPlugin, GeneratedSurfacePlugin, XYZTilesOverlay } from '3d-tiles-renderer/plugins';
+
+// free satellite globe for Earth view when there's no Google key
+const ESRI_XYZ = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { lerp } from '../util.js';
 
@@ -80,13 +83,19 @@ export class Photoreal {
   constructor({ provider, key, lat, lon, camera, renderer, quality, onError, onReady }) {
     const url = provider === 'url' ? key : undefined;
     const tiles = new TilesRenderer(url);
-    if (provider === 'google') tiles.registerPlugin(new GoogleCloudAuthPlugin({ apiToken: key, autoRefreshToken: true, useRecommendedSettings: false }));
-    else if (provider === 'ion') tiles.registerPlugin(new CesiumIonAuthPlugin({ apiToken: key, assetId: '2275207', autoRefreshToken: true, useRecommendedSettings: false }));
-    tiles.registerPlugin(new TileCompressionPlugin());
-    tiles.registerPlugin(new TilesFadePlugin());
-    const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-    tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
-    tiles.errorTarget = quality.prError ?? 8;
+    if (provider === 'globe') {
+      tiles.registerPlugin(new GeneratedSurfacePlugin({ overlay: new XYZTilesOverlay({ url: ESRI_XYZ, levels: 19 }), applyOverlayTexture: true, useRecommendedSettings: false }));
+      tiles.registerPlugin(new TilesFadePlugin());
+      tiles.errorTarget = 2;
+    } else {
+      if (provider === 'google') tiles.registerPlugin(new GoogleCloudAuthPlugin({ apiToken: key, autoRefreshToken: true, useRecommendedSettings: false }));
+      else if (provider === 'ion') tiles.registerPlugin(new CesiumIonAuthPlugin({ apiToken: key, assetId: '2275207', autoRefreshToken: true, useRecommendedSettings: false }));
+      tiles.registerPlugin(new TileCompressionPlugin());
+      tiles.registerPlugin(new TilesFadePlugin());
+      const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+      tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
+      tiles.errorTarget = quality.prError ?? 8;
+    }
     if (tiles.lruCache) {
       if ('maxBytesSize' in tiles.lruCache) tiles.lruCache.maxBytesSize = quality.prBytes ?? 4e8;
       if ('minBytesSize' in tiles.lruCache) tiles.lruCache.minBytesSize = (quality.prBytes ?? 4e8) * 0.6;

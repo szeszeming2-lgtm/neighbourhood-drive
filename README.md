@@ -53,6 +53,14 @@ see-through cut between the camera and your vehicle keeps it visible (the road s
 (`src/world/roadmask.js`) and shows tidy 3D parked cars instead. Our own ground and roads fill any holes in the
 photo mesh through a stencil test, so they never fight Google's surface.
 
+## Earth view
+
+Press **G** or the globe button while driving: the camera flies up to space. Drag to move, scroll/pinch to zoom
+(it tilts towards the horizon as you get close), search any place, or click/tap anywhere — the card shows the
+place name and **Drive here** builds that neighbourhood. **Back to my car** flies home. It uses Google's
+photorealistic globe when that mode is on, otherwise a free satellite globe (Esri World Imagery draped on a
+generated globe with 3d-tiles-renderer's `GeneratedSurfacePlugin` + `XYZTilesOverlay`). Code: `src/game/earthview.js`.
+
 ## Vehicles
 
 Compact hatchback, family sedan, urban SUV, pickup, classic muscle car, sports coupe, delivery van, city bus,
@@ -61,7 +69,7 @@ motorbike, helicopter (lands on roofs) and speedboat (launches on the nearest op
 ## Controls
 
 - Keyboard: W/S or ↑/↓ drive and brake (hold brake at a stop to reverse), A/D or ←/→ steer, Space handbrake,
-  C camera (chase / far / drone / driver / bonnet), M map, R reset car, L headlights, H horn, V data view, Esc pause. Gamepads work too.
+  C camera (chase / far / drone / driver / bonnet), G Earth view, M map, R reset car, L headlights, H horn, V data view, Esc pause. Gamepads work too.
 - Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend (phone: joystick + UP/DOWN).
 - Phone (landscape): drag the wheel on the left, GAS/BRAKE on the right, handbrake, D/R and horn above them,
   camera/map/pause at the top. Portrait shows a "rotate your phone" prompt and pauses.
@@ -88,5 +96,6 @@ python3 tests/boat1.py               # speedboat on Sydney Harbour
 python3 tests/live1.py               # smoke test of the published site
 python3 tests/photo1.py              # photorealistic 3D pipeline with a public 3D Tiles sample (no key)
 python3 tests/photo2.py              # photorealistic 3D settings, key kept local, refused key falls back
+python3 tests/earth1.py              # Earth view: globe, drag, zoom, search, pick, fly home, drive somewhere new
 python3 tests/look.py                # screenshots: street, aerial, junction, night, rain, golden hour, cockpit
 ```

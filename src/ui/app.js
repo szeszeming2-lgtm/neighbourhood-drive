@@ -65,6 +65,8 @@ const I = {
   layers: ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5'],
   phone: ['M7 2h10v20H7z', 'M11 18h2'],
   x: ['M18 6L6 18', 'M6 6l12 12'],
+  globe: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z'],
+  car: ['M5 16h14', 'M6 16l1.5-5h9L18 16', 'M7.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z', 'M16.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z'],
 };
 
 export function App() {
@@ -168,6 +170,7 @@ export function App() {
     const offs = [
       g.on('request-pause', () => setOverlay((o) => (o === 'pause' ? null : 'pause'))),
       g.on('request-map', () => setOverlay((o) => (o === 'map' ? null : 'map'))),
+      g.on('request-earth', () => setOverlay((o) => (o ? o : 'earth'))),
     ];
     return () => offs.forEach((f) => f());
   }, [screen]);
@@ -194,7 +197,8 @@ export function App() {
       ${screen === 'home' && html`<${Home} settings=${settings} setSettings=${setSettings} onExplore=${explore} />`}
       ${screen === 'loading' && html`<${Loading} place=${place} status=${status} onCancel=${exitToMenu} />`}
       ${screen === 'ready' && html`<${Ready} place=${place} stats=${stats} touch=${touch} portrait=${portrait} onStart=${startDriving} onBack=${exitToMenu} />`}
-      ${screen === 'playing' && gameRef.current && html`<${Hud} game=${gameRef.current} touch=${touch} settings=${settings} onPause=${() => setOverlay('pause')} onMap=${() => setOverlay('map')} />`}
+      ${screen === 'playing' && gameRef.current && overlay !== 'earth' && html`<${Hud} game=${gameRef.current} touch=${touch} settings=${settings} onPause=${() => setOverlay('pause')} onMap=${() => setOverlay('map')} onEarth=${() => setOverlay('earth')} />`}
+      ${screen === 'playing' && gameRef.current && overlay === 'earth' && html`<${EarthPanel} game=${gameRef.current} touch=${touch} onClose=${() => setOverlay(null)} onGo=${(p) => explore(p)} />`}
       ${screen === 'playing' && touch && gameRef.current && !overlay && html`<${TouchControls} game=${gameRef.current} mode=${settings.steering} />`}
       ${screen === 'playing' && overlay === 'pause' && html`<${PauseMenu} game=${gameRef.current} settings=${settings} setSettings=${setSettings} stats=${stats} onResume=${() => setOverlay(null)} onMap=${() => setOverlay('map')} onExit=${exitToMenu} />`}
       ${screen === 'playing' && overlay === 'map' && html`<${FullMap} game=${gameRef.current} onClose=${() => setOverlay(null)} />`}
@@ -559,7 +563,7 @@ function ErrorScreen({ error, onRetry, onBack }) {
 }
 
 // ================= HUD =================
-function Hud({ game, touch, onPause, onMap }) {
+function Hud({ game, touch, onPause, onMap, onEarth }) {
   const [h, setH] = useState({});
   const [hints, setHints] = useState(true);
   const mm = useRef(null);
@@ -581,6 +585,7 @@ function Hud({ game, touch, onPause, onMap }) {
       </div>
       ${h.limit && html`<div className=${'limit' + (h.unit === 'mph' ? ' us' : '')}><span>${h.limit}</span></div>`}
       <div className="tr-buttons">
+        <button aria-label="Earth view" title="Earth view (G)" onClick=${onEarth}><${Icon} d=${I.globe} /></button>
         <button aria-label="Map" onClick=${onMap}><${Icon} d=${I.map} /></button>
         <button aria-label="Change camera" onClick=${() => game.cycleCamera()}><${Icon} d=${I.camera} /></button>
         <button aria-label="Pause" onClick=${onPause}><${Icon} d=${I.pause} /></button>
@@ -598,7 +603,7 @@ function Hud({ game, touch, onPause, onMap }) {
       ${h.photoreal
         ? html`<div className="hud-attrib pr"><span className="g-logo">Google</span>${h.prAttrib ? ' ' + h.prAttrib : ''} · © OpenStreetMap</div>`
         : html`<div className="hud-attrib">© OpenStreetMap${h.imagery ? ' · Imagery © Esri, Maxar' : ''}</div>`}
-      ${!touch && hints && html`<div className="keyhint"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>R</kbd> reset · <kbd>Esc</kbd> pause</div>`}
+      ${!touch && hints && html`<div className="keyhint"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>G</kbd> Earth view · <kbd>Esc</kbd> pause</div>`}
     </div>`;
 }
 
@@ -679,6 +684,67 @@ function TouchControls({ game, mode }) {
     </div>`;
 }
 
+// ================= EARTH VIEW =================
+function EarthPanel({ game, touch, onClose, onGo }) {
+  const [st, setSt] = useState({ active: false });
+  const [q, setQ] = useState('');
+  const [sugg, setSugg] = useState([]);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    const off = game.on('earth', (s) => setSt(s));
+    game.openEarth();
+    return () => { off(); game.closeEarth(); };
+  }, [game]);
+  useEffect(() => {
+    if (q.trim().length < 3) { setSugg([]); return; }
+    const ac = new AbortController();
+    const t = setTimeout(async () => {
+      try { setSugg(await suggestPlaces(q.trim(), ac.signal)); } catch (e) { /* typing on */ }
+    }, 280);
+    return () => { clearTimeout(t); ac.abort(); };
+  }, [q]);
+  const back = () => {
+    if (leaving) return;
+    setLeaving(true);
+    if (game.earth && game.earth.active) game.earth.flyHome(() => onClose());
+    else onClose();
+  };
+  useEffect(() => {
+    const k = (e) => { if (e.code === 'Escape') back(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  });
+  const pick = st.pick;
+  const name = pick && (pick.place ? pick.place.main || pick.place.label : null);
+  const coords = pick ? `${Math.abs(pick.lat).toFixed(4)}° ${pick.lat >= 0 ? 'N' : 'S'}, ${Math.abs(pick.lon).toFixed(4)}° ${pick.lon >= 0 ? 'E' : 'W'}` : '';
+  const go = () => {
+    const p = pick.place && pick.place.main !== 'Current location' ? { ...pick.place, lat: pick.lat, lon: pick.lon } : { label: coords, main: 'Picked spot', sub: coords, area: '', lat: pick.lat, lon: pick.lon, cc: '', kind: '' };
+    onGo(p);
+  };
+  const alt = st.h ? (st.h >= 10000 ? Math.round(st.h / 1000).toLocaleString() + ' km' : Math.round(st.h).toLocaleString() + ' m') : '';
+  return html`
+    <div className="earth-ui">
+      <div className="earth-top">
+        <div className="earth-title"><${Icon} d=${I.globe} size=${20} /> Earth view ${alt && html`<small>${alt} up</small>`}</div>
+        <div className="earth-search">
+          <input aria-label="Search a place" placeholder="Search a city, street or landmark…" value=${q} onInput=${(e) => setQ(e.target.value)} autoComplete="off" spellCheck="false" />
+          ${sugg.length > 0 && html`<div className="earth-sugg">${sugg.map((p, i) => html`<button key=${i} onClick=${() => { setQ(''); setSugg([]); game.earth && game.earth.goToPlace(p); }}><b>${p.main}</b><small>${p.sub}</small></button>`)}</div>`}
+        </div>
+        <button className="btn earth-back" onClick=${back} disabled=${leaving}><${Icon} d=${I.car} size=${18} /> ${leaving ? 'Flying back…' : 'Back to my car'}</button>
+      </div>
+      ${!pick && html`<div className="earth-hint">${touch ? 'Drag to move · pinch to zoom · tap anywhere to pick a place' : 'Drag or arrow keys to move · scroll or +/− to zoom · click anywhere to pick a place'}</div>`}
+      ${pick && html`<div className="earth-card">
+        <div className="ec-name">${pick.loading ? 'Finding this place…' : name || 'Picked spot'}</div>
+        <div className="ec-sub">${pick.place && pick.place.sub ? pick.place.sub + ' · ' : ''}${coords}</div>
+        <div className="ec-btns">
+          <button className="btn primary" onClick=${go}>Drive here</button>
+          <button className="btn" onClick=${() => game.earth && game.earth.clearPick()}>Cancel</button>
+        </div>
+      </div>`}
+      <div className="hud-attrib">${st.source === 'google' ? html`<span className="g-logo">Google</span> 3D` : 'Imagery © Esri, Maxar, Earthstar Geographics'} · © OpenStreetMap</div>
+    </div>`;
+}
+
 // ================= PAUSE MENU =================
 function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
   const [tab, setTab] = useState('drive');
@@ -731,7 +797,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
             <div className="field"><span className="fl">Volume</span>
               <input type="range" min="0" max="1" step="0.05" value=${settings.volume} onInput=${(e) => { setSettings({ volume: +e.target.value }); game.setVolume(+e.target.value); }} />
             </div>
-            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera (chase, far, drone, driver, bonnet) · M map · R reset · L lights · V data view. Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend. Boat: like a car — you start on the nearest water. Gamepads work too.</p>
+            <p className="hint">Keyboard: W/S or ↑/↓ drive & brake (hold brake to reverse) · A/D or ←/→ steer · Space handbrake · C camera (chase, far, drone, driver, bonnet) · G Earth view · M map · R reset · L lights · V data view. Helicopter: W/S forward/back, A/D turn, Space or E climb, Shift or Q descend. Boat: like a car — you start on the nearest water. Gamepads work too.</p>
           `}
           ${tab === 'vehicle' && html`
             <div className="vehicles">${Object.entries(VEHICLES).map(([k, s]) => html`<button key=${k} className=${'veh' + (k === veh.key ? ' on' : '')} onClick=${() => { if (game.setVehicle(k, null)) { setVeh({ key: k, color: game.color }); setSettings({ vehicle: k, color: null }); } }}>${s.name}<small>${vehInfo(s)}</small></button>`)}</div>

@@ -412,6 +412,33 @@ export class Game {
     this.headlightsMode = order[(order.indexOf(this.headlightsMode) + 1) % 3];
     this.showToast(`Headlights: ${this.headlightsMode}`, 1400);
   }
+  // ---------- Earth view ----------
+  async openEarth() {
+    if (this.earth || this.earthOpening) return;
+    this.earthOpening = true;
+    try {
+      const { EarthView } = await import('./earthview.js');
+      if (this.disposed) return;
+      const ev = new EarthView(this);
+      this.earth = ev;
+      await ev.start();
+    } catch (e) {
+      console.error(e);
+      this.earth = null;
+      this.showToast('Earth view could not start: ' + e.message, 5000);
+      this.emit('earth', { active: false });
+    } finally {
+      this.earthOpening = false;
+    }
+  }
+  closeEarth() {
+    if (!this.earth) return;
+    this.earth.dispose();
+    this.earth = null;
+    this.camInit = false;
+    this.maskT = 0;
+    this.prSnap = true;
+  }
   // ---------- photorealistic 3D (Google / Cesium ion) ----------
   async enablePhotoreal(provider, key) {
     if (this.photo) return true;
@@ -631,10 +658,13 @@ export class Game {
     const live = this.started && !this.paused;
     if (live) this.simulate(dt);
     else if (!this.started) this.cinematic(dt);
-    this.updateCamera(dt, false);
-    if (this.photo) this.updatePhotoreal(dt);
-    this.env.update(live || !this.started ? dt : 0, this.camera, this.veh.pos);
-    this.updateLights(dt);
+    if (this.earth && this.earth.active) this.earth.update(dt);
+    else {
+      this.updateCamera(dt, false);
+      if (this.photo) this.updatePhotoreal(dt);
+      this.env.update(live || !this.started ? dt : 0, this.camera, this.veh.pos);
+      this.updateLights(dt);
+    }
     if (this.dataView) this.setDataViewNewTiles();
     this.render();
     this.hudT -= dt;
@@ -657,6 +687,7 @@ export class Game {
       else if (a === 'map') this.emit('request-map');
       else if (a === 'lights') this.toggleHeadlights();
       else if (a === 'data') this.setDataView(!this.dataView);
+      else if (a === 'earth') this.emit('request-earth');
     }
     this.time += dt;
     this.world.time = this.time;
@@ -890,7 +921,7 @@ export class Game {
   render() {
     const r = this.renderer;
     // rear-view mirror (driver view only)
-    if (this.mirrorRT && this.camMode === 'cockpit' && this.started && this.car.cockpit) {
+    if (this.mirrorRT && this.camMode === 'cockpit' && this.started && this.car.cockpit && !this.earth) {
       this.mirrorFrame = ((this.mirrorFrame || 0) + 1) % 3;
       if (this.mirrorFrame === 0) {
         const v = this.veh;
@@ -909,7 +940,7 @@ export class Game {
     }
     // photo mode renders straight to the screen: the bloom chain's output pass would tone-map
     // Google's photos (which already carry real light) and darken them
-    if (this.composer && this.q.bloom && !this.photo) {
+    if (this.composer && this.q.bloom && !this.photo && !this.earth) {
       this.bloom.strength = 0.18 + (this.env.night || 0) * 0.5;
       this.composer.render();
     } else r.render(this.scene, this.camera);
@@ -1019,6 +1050,7 @@ export class Game {
     if (this.audio?.ctx) this.audio.ctx.close();
     if (this.photo) { this.photo.dispose(); this.photo = null; }
     if (this.roadMask) { this.roadMask.dispose(); this.roadMask = null; }
+    if (this.earth) { try { this.earth.dispose(); } catch (e) { /* closing anyway */ } this.earth = null; }
     this.world?.dispose();
     this.env?.dispose();
     this.renderer.dispose();

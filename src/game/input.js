@@ -20,6 +20,7 @@ export class Input {
         if (k === 'KeyM') this.actions.push('map');
         if (k === 'KeyL') this.actions.push('lights');
         if (k === 'KeyV') this.actions.push('data');
+        if (k === 'KeyG') this.actions.push('earth');
       }
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
       if (down) this.keys.add(k);
