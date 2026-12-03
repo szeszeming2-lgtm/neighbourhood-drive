@@ -100,6 +100,8 @@ export class Photoreal {
       if ('maxBytesSize' in tiles.lruCache) tiles.lruCache.maxBytesSize = quality.prBytes ?? 4e8;
       if ('minBytesSize' in tiles.lruCache) tiles.lruCache.minBytesSize = (quality.prBytes ?? 4e8) * 0.6;
     }
+    if (tiles.parseQueue && 'maxJobs' in tiles.parseQueue) tiles.parseQueue.maxJobs = 8; // get new tiles on screen sooner
+    this.maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
     tiles.setCamera(camera);
     tiles.setResolutionFromRenderer(camera, renderer);
     this.base = ecefToLocal(lat, lon);
@@ -127,6 +129,8 @@ export class Photoreal {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) {
           if (m.isMeshBasicMaterial) m.toneMapped = false; // unlit photo textures already carry real lighting
+          // roads and walls are seen at low angles: anisotropic filtering keeps them sharp instead of smeared
+          if (m.map && this.maxAniso > 1) { m.map.anisotropy = Math.min(16, this.maxAniso); m.map.needsUpdate = true; }
           m.fog = true;
           this.mats.add(m);
           this.tint(m);
@@ -166,6 +170,7 @@ export class Photoreal {
       uPrClean: { value: 0 },
       uPrSurf: { value: null },
       uPrSurfOn: { value: 0 },
+      uPrGrade: { value: new THREE.Vector3(1.14, 1.07, 1.05) }, // saturation, contrast (gamma), gain
     };
     this.topCache = new Map();
     this.topCacheT = 0;
@@ -181,8 +186,16 @@ export class Photoreal {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = 'varying vec3 vPrW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (inc) => inc + '\n  vPrW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = 'varying vec3 vPrW;\nuniform vec3 uPrCam;\nuniform vec3 uPrCar;\nuniform float uPrGround;\nuniform float uPrCut;\n' +
-        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\nuniform sampler2D uPrSurf;\nuniform float uPrSurfOn;\n' +
-        sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => PR_FUNCS + head + CUT_GLSL);
+        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\nuniform sampler2D uPrSurf;\nuniform float uPrSurfOn;\nuniform vec3 uPrGrade;\n' +
+        sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => PR_FUNCS + head + CUT_GLSL)
+          // Google's photos are flat and hazy: a touch more colour and contrast
+          .replace(/#include\s*<opaque_fragment>/, (inc) => inc + `
+  {
+    vec3 gc = max(gl_FragColor.rgb, 0.0);
+    float gl = dot(gc, vec3(0.2126, 0.7152, 0.0722));
+    gc = mix(vec3(gl), gc, uPrGrade.x);
+    gl_FragColor.rgb = pow(max(gc, 0.0), vec3(uPrGrade.y)) * uPrGrade.z;
+  }`);
     };
     // mark every pixel the photo mesh draws, so our own ground/road only fills the holes
     m.stencilWrite = true;

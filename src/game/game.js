@@ -889,8 +889,10 @@ export class Game {
       const far = this.camMode === 'far';
       const drone = this.camMode === 'drone'; // high and behind, looking down like Google Earth
       const big = this.kind === 'heli' ? 1.55 : this.kind === 'bike' ? 0.85 : 1;
-      const dist = drone ? 26 * big : (far ? 10.5 : 6.4) * (0.75 + Math.min(s.L, 12) / 19) * big;
-      const height = drone ? 22 * big : ((far ? 3.8 : 2.15) + s.H * 0.35) * (this.kind === 'heli' ? 1.25 : 1);
+      // with Google's 3D the chase camera sits a little higher, above the melted street-level clutter
+      const raised = this.photo && !far && !drone ? 1 : 0;
+      const dist = drone ? 26 * big : (far ? 10.5 : 6.4 + raised * 2.4) * (0.75 + Math.min(s.L, 12) / 19) * big;
+      const height = drone ? 22 * big : ((far ? 3.8 : 2.15 + raised * 2.0) + s.H * 0.35) * (this.kind === 'heli' ? 1.25 : 1);
       // yaw follows car heading with lag
       const hYaw = Math.atan2(fwd.x, fwd.z);
       if (this.camYaw === undefined || !this.camInit || snap) this.camYaw = hYaw;
