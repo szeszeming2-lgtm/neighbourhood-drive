@@ -11,6 +11,15 @@ const DEG = Math.PI / 180;
 // See-through cut: photo-mesh fragments inside a capsule from the camera to the car are dropped, so
 // the blobs Google's mesh makes of real parked cars, people and signs never hide your vehicle.
 // The capsule is flattened underneath so the road surface is always kept.
+const PR_FUNCS = `
+float prDecode(vec4 m) {
+  return (floor(m.g * 255.0 + 0.5) * 256.0 + floor(m.b * 255.0 + 0.5)) / 65535.0 * 128.0 - 64.0 + uPrMaskBox.w;
+}
+float prSurf(vec2 uv, float fallback) {
+  vec4 m = texture2D(uPrSurf, uv);
+  return m.r > 0.5 ? prDecode(m) : fallback;
+}
+`;
 const CUT_GLSL = `
   if (uPrCut > 0.5) {
     vec3 prAB = uPrCar - uPrCam;
@@ -31,7 +40,17 @@ const CUT_GLSL = `
       if (prM.r < 0.5) prM = texture2D(uPrMask, prUV + vec2(0.0, prD));
       if (prM.r < 0.5) prM = texture2D(uPrMask, prUV - vec2(0.0, prD));
       if (prM.r > 0.5) {
-        float prRoad = (floor(prM.g * 255.0 + 0.5) * 256.0 + floor(prM.b * 255.0 + 0.5)) / 65535.0 * 128.0 - 64.0 + uPrMaskBox.w;
+        float prRoad = prDecode(prM);
+        // Google's own road level here: the lowest of the photo surface's centre and its averaged
+        // left/right and front/back neighbours 2.5 m away (cars and people are narrower than that;
+        // averaging pairs keeps slopes level). Falls back to our mapped road height.
+        if (uPrSurfOn > 0.5) {
+          float prE = 2.5 / uPrMaskBox.z;
+          float c0 = prSurf(prUV, prRoad);
+          float ax = 0.5 * (prSurf(prUV + vec2(prE, 0.0), prRoad) + prSurf(prUV - vec2(prE, 0.0), prRoad));
+          float az = 0.5 * (prSurf(prUV + vec2(0.0, prE), prRoad) + prSurf(prUV - vec2(0.0, prE), prRoad));
+          prRoad = min(c0, min(ax, az));
+        }
         float prUp = vPrW.y - prRoad;
         if (prUp > 0.35 && prUp < 4.5) discard;
       }
@@ -136,6 +155,8 @@ export class Photoreal {
       uPrMask: { value: null },
       uPrMaskBox: { value: new THREE.Vector4(0, 0, 1, 0) },
       uPrClean: { value: 0 },
+      uPrSurf: { value: null },
+      uPrSurfOn: { value: 0 },
     };
     this.topCache = new Map();
     this.topCacheT = 0;
@@ -151,8 +172,8 @@ export class Photoreal {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = 'varying vec3 vPrW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (inc) => inc + '\n  vPrW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = 'varying vec3 vPrW;\nuniform vec3 uPrCam;\nuniform vec3 uPrCar;\nuniform float uPrGround;\nuniform float uPrCut;\n' +
-        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\n' +
-        sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => head + CUT_GLSL);
+        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\nuniform sampler2D uPrSurf;\nuniform float uPrSurfOn;\n' +
+        sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => PR_FUNCS + head + CUT_GLSL);
     };
     // mark every pixel the photo mesh draws, so our own ground/road only fills the holes
     m.stencilWrite = true;
@@ -161,10 +182,12 @@ export class Photoreal {
     m.stencilZPass = THREE.ReplaceStencilOp;
     m.needsUpdate = true;
   }
-  setMask(tex, cx, cz, W, base, on) {
+  setMask(tex, cx, cz, W, base, on, surf = null) {
     this.uni.uPrMask.value = tex;
     this.uni.uPrMaskBox.value.set(cx, cz, W, base);
     this.uni.uPrClean.value = on && tex ? 1 : 0;
+    this.uni.uPrSurf.value = surf;
+    this.uni.uPrSurfOn.value = on && surf ? 1 : 0;
   }
   setCut(cam, car, ground, on = true) {
     this.uni.uPrCam.value.copy(cam);

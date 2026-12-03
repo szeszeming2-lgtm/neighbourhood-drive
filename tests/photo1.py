@@ -115,6 +115,32 @@ try:
       return {{ atRoad, road, offRoad: off ? m.read(off.x, off.z) : 'none found', lumpOff, lumpOn, patchOn, withFill, noFill, parked, parkedShown, unstyled }}; }})()""")
     print('clean streets', cl)
     red = lambda a: a[0] > 150 and a[1] < 90 and a[2] < 90
+    # Google's road 1 m above our mapped road (terrain mismatch): its surface must stay, a lump on it must go
+    hi = b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo, o = g.veh.origin();
+      const fwd = g.veh.forward(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
+      const P = o.clone().addScaledVector(fwd, 10); const road = g.world.surfaceAt(P.x, P.z, 1e6, {{}}).h;
+      const mat = new THREE.MeshBasicMaterial({{ color: 0xff0000 }}); p.patch(mat);
+      const hidden = []; p.group.traverse(x => {{ if (x.isMesh && x.visible) {{ hidden.push(x); x.visible = false; }} }}); // the sample dragon floats over this spot
+      const inv = p.group.matrixWorld.clone().invert();
+      const mk = (geo, x, y, z) => {{ const m = new THREE.Mesh(geo, mat); m.matrixAutoUpdate = false; m.matrix.copy(inv).multiply(new THREE.Matrix4().makeTranslation(x, y, z)); p.group.add(m); m.updateMatrixWorld(true); return m; }};
+      const plane = mk(new THREE.PlaneGeometry(24, 24).rotateX(-Math.PI / 2), P.x, road + 1.0, P.z);
+      const lump = mk(new THREE.BoxGeometry(1.6, 1.6, 1.6), P.x, road + 1.0 + 0.45 + 0.8, P.z);
+      g.maskT = 0; await new Promise(r => setTimeout(r, 500));
+      const m = g.roadMask; const surfAt = m.read(P.x + 4, P.z + 4, true);
+      g.prCutFrozen = true; p.setCut(o, o, 0, false);
+      const gl = g.renderer.getContext();
+      const read = () => {{ g.updateCamera(0.016, true); g.render(); const a = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [...a]; }};
+      g.debugCam = {{ pos: new THREE.Vector3(P.x - fwd.x * 7, road + 2.25, P.z - fwd.z * 7), target: new THREE.Vector3(P.x, road + 2.25, P.z) }};
+      const lumpPx = read();
+      g.debugCam = {{ pos: new THREE.Vector3(P.x + 6, road + 12, P.z + 6.01), target: new THREE.Vector3(P.x + 6, road, P.z + 6) }};
+      const planePx = read();
+      p.group.remove(plane, lump); hidden.forEach(x => x.visible = true); g.debugCam = null; g.prCutFrozen = false; g.maskT = 0;
+      return {{ road, surfAt, lumpPx, planePx }}; }})()""")
+    print('raised road', hi)
+    check('top-down height snapshot sees the photo road', hi['surfAt'] is not None and abs(hi['surfAt'] - (hi['road'] + 1.0)) < 0.2, hi['surfAt'])
+    check('photo road 1 m above the map is kept', red(hi['planePx']), hi['planePx'])
+    check('lump on that raised road is removed', not red(hi['lumpPx']), hi['lumpPx'])
+    red = lambda a: a[0] > 150 and a[1] < 90 and a[2] < 90
     check('road map has the road height under the road', cl.get('atRoad') is not None and abs(cl['atRoad'] - cl['road']) < 0.3, (cl.get('atRoad'), cl.get('road')))
     check('road map is empty off the road', cl.get('offRoad') is None, cl.get('offRoad'))
     check('lump on the road drawn when clean streets is off', red(cl['lumpOff']), cl['lumpOff'])

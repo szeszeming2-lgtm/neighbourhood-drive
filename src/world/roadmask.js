@@ -42,6 +42,38 @@ export class RoadMask {
     this.base = 0;
     this.ready = false;
     this._c = new THREE.Color();
+    // top surface of the photo mesh (same packing): lets the shader find Google's own road level
+    this.srt = new THREE.WebGLRenderTarget(size, size, {
+      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: true, stencilBuffer: false,
+    });
+    this.srt.texture.colorSpace = THREE.NoColorSpace;
+    this.sScene = new THREE.Scene();
+    this.sScene.overrideMaterial = this.mat;
+    this.surfReady = false;
+  }
+  _draw(target, scene) {
+    const r = this.renderer;
+    const prevRT = r.getRenderTarget();
+    const prevCol = r.getClearColor(this._c).clone();
+    const prevA = r.getClearAlpha();
+    const prevShadow = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false;
+    r.setRenderTarget(target);
+    r.setClearColor(0x000000, 0);
+    r.clear(true, true, false);
+    r.render(scene, this.cam);
+    r.setRenderTarget(prevRT);
+    r.setClearColor(prevCol, prevA);
+    r.shadowMap.autoUpdate = prevShadow;
+  }
+  // Top-down height of the photo mesh around the current mask centre.
+  renderSurface(photoGroup) {
+    if (!this.ready) return;
+    const parent = photoGroup.parent;
+    this.sScene.add(photoGroup);
+    this._draw(this.srt, this.sScene);
+    if (parent) parent.add(photoGroup);
+    this.surfReady = true;
   }
   // Redraw the mask centred on (cx, cz) from the road meshes of the loaded tiles.
   render(world, cx, cz, base) {
@@ -65,37 +97,27 @@ export class RoadMask {
     this.cam.lookAt(cx, base, cz);
     this.cam.updateMatrixWorld();
     this.mat.uniforms.uBase.value = base;
-    const r = this.renderer;
-    const prevRT = r.getRenderTarget();
-    const prevCol = r.getClearColor(this._c).clone();
-    const prevA = r.getClearAlpha();
-    const prevShadow = r.shadowMap.autoUpdate;
-    r.shadowMap.autoUpdate = false;
-    r.setRenderTarget(this.rt);
-    r.setClearColor(0x000000, 0);
-    r.clear(true, true, false);
-    r.render(S, this.cam);
-    r.setRenderTarget(prevRT);
-    r.setClearColor(prevCol, prevA);
-    r.shadowMap.autoUpdate = prevShadow;
+    this._draw(this.rt, S);
     S.clear();
+    this.surfReady = false;
     this.cx = cx;
     this.cz = cz;
     this.base = base;
     this.ready = true;
   }
-  // Road height at (x, z) from the mask (for tests), or null off-road.
-  read(x, z) {
+  // Road height at (x, z) from the mask (for tests), or null off-road. surface=true reads the photo-mesh top.
+  read(x, z, surface = false) {
     const px = Math.floor((0.5 + (x - this.cx) / this.W) * this.size);
     const py = Math.floor((0.5 - (z - this.cz) / this.W) * this.size);
     if (px < 0 || py < 0 || px >= this.size || py >= this.size) return null;
     const a = new Uint8Array(4);
-    this.renderer.readRenderTargetPixels(this.rt, px, py, 1, 1, a);
+    this.renderer.readRenderTargetPixels(surface ? this.srt : this.rt, px, py, 1, 1, a);
     if (a[0] < 128) return null;
     return ((a[1] * 256 + a[2]) / 65535) * 128 - 64 + this.base;
   }
   dispose() {
     this.rt.dispose();
+    this.srt.dispose();
     this.mat.dispose();
   }
 }

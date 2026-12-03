@@ -490,6 +490,17 @@ export class Game {
         if (FILL[o.name]) {
           const ms = Array.isArray(o.material) ? o.material : [o.material];
           st.mats = ms;
+          if (o.name === 'roads' || o.name === 'dirtroads') {
+            // holes in Google's road get a flat, unlit asphalt close to the photo's colour
+            if (!this.prRoadFill) {
+              this.prRoadFill = new THREE.MeshBasicMaterial({ color: 0x5c5a5d, toneMapped: false });
+              this.prDirtFill = new THREE.MeshBasicMaterial({ color: 0x8a7d68, map: null, toneMapped: false });
+            }
+            st.material = o.material;
+            o.material = o.name === 'roads' ? this.prRoadFill : this.prDirtFill;
+            ms.length = 0;
+            ms.push(o.material);
+          }
           for (const m of ms) {
             // remember the original once per material (several meshes can share one)
             if (!m.userData.prStencil) m.userData.prStencil = { stencilWrite: m.stencilWrite, stencilRef: m.stencilRef, stencilFunc: m.stencilFunc, stencilZPass: m.stencilZPass };
@@ -516,6 +527,7 @@ export class Game {
         o.visible = st.visible;
         o.renderOrder = st.renderOrder;
         if (st.mats) for (const m of st.mats) if (m.userData.prStencil) { Object.assign(m, m.userData.prStencil); delete m.userData.prStencil; }
+        if (st.material) o.material = st.material;
         if (st.sc) o.remove(st.sc);
         delete o.userData.prState;
       }
@@ -548,7 +560,8 @@ export class Game {
       if (this.maskT <= 0 || !m.ready || Math.hypot(o.x - m.cx, o.z - m.cz) > 120) {
         this.maskT = this.world.loading ? 1 : 3;
         m.render(this.world, o.x, o.z, street);
-        pr.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, true);
+        m.renderSurface(pr.group);
+        pr.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, true, m.srt.texture);
       }
     }
     if (!this.prCutFrozen) pr.setCut(this.camera.position, o.clone().add(new THREE.Vector3(0, inside ? 0.9 : 0.8, 0)), Math.max(street, o.y - 0.6) + 0.3, this.started || this.loopStarted);
