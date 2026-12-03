@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { RoadMask } from '../world/roadmask.js';
 import { World } from '../world/world.js';
 import { Environment, WEATHER, sunTimes } from '../env/environment.js';
@@ -150,6 +151,20 @@ export class Game {
     this.composer.setPixelRatio(this.pr);
     this.composer.setSize(size.x, size.y);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    if (this.q.ao) {
+      // soft contact shadows where things meet: under cars, wall bases, kerbs, tree trunks
+      this.ao = new GTAOPass(this.scene, this.camera, size.x, size.y);
+      this.ao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.6, thickness: 1.2, scale: 1.0, samples: this.q.ao > 1 ? 16 : 12 });
+      this.ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+      this.ao.blendIntensity = 0.85;
+      if (this.q.ao < 2) {
+        // High: compute the occlusion at half resolution (about half the cost, nearly the same look)
+        const full = GTAOPass.prototype.setSize;
+        this.ao.setSize = function (w, h) { full.call(this, Math.max(1, Math.round(w * 0.5)), Math.max(1, Math.round(h * 0.5))); };
+        this.ao.setSize(size.x * this.pr, size.y * this.pr);
+      }
+      this.composer.addPass(this.ao);
+    } else this.ao = null;
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.22, 0.45, 0.9);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
@@ -784,7 +799,7 @@ export class Game {
     const headOn = this.headlightsMode === 'on' || (this.headlightsMode === 'auto' && (night > 0.3 || this.env.w.dark > 0.5));
     this.headOn = headOn;
     L.head.emissiveIntensity = headOn ? 6 : 0.2;
-    L.tail.emissiveIntensity = (v.brakeLight ? 4 : 0.2) + (headOn ? 1.2 : 0);
+    L.tail.emissiveIntensity = (v.brakeLight ? 5 : 1.4) + (headOn ? 1.2 : 0); // LED running lights stay on
     L.rev.emissiveIntensity = v.reverse && Math.abs(v.speed) < 15 ? 3 : 0;
     L.indL.emissiveIntensity = 0;
     L.indR.emissiveIntensity = 0;

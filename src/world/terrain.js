@@ -169,7 +169,15 @@ float gRough;`
     float il = dot(im, vec3(0.3, 0.59, 0.11));
     im = max(mix(vec3(il), im, 1.25), 0.0) * mix(1.65, 1.0, smoothstep(0.015, 0.14, il)); // more colour, softer baked shadows
     vec3 photo = im * mix(1.0, detail, 0.45) * 1.06;
-    col = mix(photo, col, 0.18 * (1.0 - paved));
+    // close to the camera the photo is a blur with baked-in tree shadows: use the sharp procedural
+    // ground there, tinted towards the photo's average colour so lawns keep their real hue
+    vec3 imB = texture2D(uImg, (wp - uTileMin) / uTileSize, 4.5).rgb;
+    float ilB = dot(imB, vec3(0.3, 0.59, 0.11));
+    imB = max(mix(vec3(ilB), imB, 1.15), 0.0) * mix(1.5, 1.0, smoothstep(0.02, 0.14, ilB));
+    vec3 tint = clamp(imB / max(avg, vec3(0.02)), vec3(0.65), vec3(1.45));
+    vec3 nearCol = col * mix(vec3(1.0), tint, 0.6);
+    float nearK = 1.0 - smoothstep(35.0, 150.0, distance(vWPos, cameraPosition));
+    col = mix(mix(photo, col, 0.18 * (1.0 - paved)), nearCol, nearK);
   }
   col *= mix(1.0, 0.62, uWet * paved);
   if (uDataView > 0.5) col = mix(vec3(0.55), vec3(0.25, 0.45, 0.85), paved);
@@ -179,7 +187,7 @@ float gRough;`
       )
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;');
   };
-  m.customProgramCacheKey = () => 'terrain-splat-v2';
+  m.customProgramCacheKey = () => 'terrain-splat-v3';
   return m;
 }
 

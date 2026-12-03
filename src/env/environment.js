@@ -11,7 +11,7 @@ import { glowTex } from '../world/textures.js';
 const DEG = Math.PI / 180;
 
 export const WEATHER = {
-  clear: { label: 'Clear', turb: 2.2, ray: 1.9, mie: 0.004, cover: 0.12, sun: 1, fog: 1, wet: 0, rain: 0, dark: 0 },
+  clear: { label: 'Clear', turb: 1.7, ray: 1.7, mie: 0.0032, cover: 0.3, sun: 1, fog: 0.65, wet: 0, rain: 0, dark: 0 },
   cloudy: { label: 'Cloudy', turb: 9, ray: 2.2, mie: 0.012, cover: 0.68, sun: 0.38, fog: 1.4, wet: 0, rain: 0, dark: 0.25 },
   rain: { label: 'Rain', turb: 16, ray: 3, mie: 0.02, cover: 0.97, sun: 0.16, fog: 2.6, wet: 1, rain: 1, dark: 0.55 },
   fog: { label: 'Fog', turb: 14, ray: 2.6, mie: 0.03, cover: 0.85, sun: 0.3, fog: 8, wet: 0.35, rain: 0, dark: 0.35 },
@@ -233,7 +233,7 @@ export class Environment {
     const sunCol = new THREE.Color().setRGB(1, lerp(0.95, 0.66, golden), lerp(0.88, 0.4, golden));
     if (day > 0.02) {
       this.sun.color.copy(sunCol);
-      this.sun.intensity = 4.6 * day * W.sun;
+      this.sun.intensity = 5.4 * day * W.sun;
     } else {
       this.sun.color.setRGB(0.6, 0.7, 1);
       this.sun.intensity = 0.22 * this.night * (1 - W.cover * 0.7);
@@ -254,8 +254,8 @@ export class Environment {
     skyCol.lerp(new THREE.Color(0.55, 0.58, 0.62), W.dark * day);
     this.hemi.color.copy(skyCol);
     this.hemi.groundColor.setRGB(lerp(0.03, 0.32, day), lerp(0.03, 0.28, day), lerp(0.04, 0.22, day));
-    this.hemi.intensity = lerp(0.35, 0.6, day) + W.dark * 0.6 * day;
-    this.scene.environmentIntensity = lerp(0.12, 1.0, day) * (1 - W.dark * 0.25);
+    this.hemi.intensity = lerp(0.35, 0.42, day) + W.dark * 0.75 * day;
+    this.scene.environmentIntensity = lerp(0.12, 0.78, day) * (1 - W.dark * 0.15);
     // fog colour
     const fogDay = new THREE.Color(0.74, 0.81, 0.88).lerp(new THREE.Color(0.9, 0.72, 0.56), golden * 0.7).lerp(new THREE.Color(0.6, 0.63, 0.66), Math.min(1, W.dark * 1.3));
     const fogCol = new THREE.Color(0.03, 0.04, 0.07).lerp(fogDay, day);

@@ -13,12 +13,12 @@ export const QUALITY = {
   high: {
     label: 'High', pixelRatio: 1, maxPR: 2, minPR: 0.75, antialias: true, bloom: true, shadowSize: 2048, shadowExtent: 75,
     treeDensity: 1, treeDetail: 3, leafCards: true, shadowCards: false, viewDist: 900, fogDensity: 0.0017, terrainStep: 3, splatRes: 1024,
-    imgRes: 2048, imgZoom: 19, prError: 8, prBytes: 5e8, traffic: 20, peds: 20, parked: 0.36, lampLights: 8, rainDrops: 3500, mirror: true, ring: 1, envSize: 256,
+    imgRes: 2048, imgZoom: 19, prError: 8, prBytes: 5e8, traffic: 20, peds: 20, parked: 0.36, lampLights: 8, rainDrops: 3500, mirror: true, ring: 1, envSize: 256, ao: 1,
   },
   ultra: {
     label: 'Ultra', pixelRatio: 1, maxPR: 2.5, minPR: 0.9, antialias: true, bloom: true, shadowSize: 4096, shadowExtent: 90,
     treeDensity: 1.25, treeDetail: 3, leafCards: true, shadowCards: true, viewDist: 1150, fogDensity: 0.0013, terrainStep: 2.5, splatRes: 1024,
-    imgRes: 2048, imgZoom: 19, prError: 5, prBytes: 8e8, traffic: 30, peds: 30, parked: 0.4, lampLights: 12, rainDrops: 6000, mirror: true, ring: 2, envSize: 256,
+    imgRes: 2048, imgZoom: 19, prError: 5, prBytes: 8e8, traffic: 30, peds: 30, parked: 0.4, lampLights: 12, rainDrops: 6000, mirror: true, ring: 2, envSize: 256, ao: 2,
   },
 };
 export function isTouchDevice() {

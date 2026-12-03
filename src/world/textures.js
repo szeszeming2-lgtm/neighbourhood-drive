@@ -66,14 +66,14 @@ export const asphaltTex = () =>
       const mid = n2(u * 64, v * 64);
       const fine = n3(u * 128, v * 128);
       const speck = Math.random();
-      let g = 62 + (big - 0.5) * 26 + (mid - 0.5) * 18 + (fine - 0.5) * 14;
+      let g = 96 + (big - 0.5) * 30 + (mid - 0.5) * 20 + (fine - 0.5) * 16;
       if (speck > 0.985) g += 38 * Math.random();
       else if (speck < 0.02) g -= 18;
       return [g, g, g * 1.02 + 1];
     });
     // cracks / tar seams
     const r = mulberry32(5);
-    ctx.strokeStyle = 'rgba(25,25,27,0.55)';
+    ctx.strokeStyle = 'rgba(40,40,42,0.28)';
     ctx.lineWidth = 1.2;
     for (let k = 0; k < 7; k++) {
       const x = r() * S, y = r() * S;

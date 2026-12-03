@@ -21,7 +21,7 @@ export const VEHICLES = {
   sedan: {
     name: 'Family Sedan', blurb: 'Comfortable, smooth and composed', L: 4.85, W: 1.84, H: 1.45, wb: 2.83, frontOH: 0.95, track: 1.58, wheelR: 0.33, wheelW: 0.22,
     mass: 1520, powerKW: 150, torque: 300, drive: 'fwd', gears: [3.6, 2.2, 1.5, 1.12, 0.87, 0.69], final: 3.7, redline: 6500, idle: 800, cyl: 4,
-    susp: { rest: 0.37, k: 42000, c: 3500, travel: 0.17 }, cgH: 0.53, maxSteer: 0.62, color: '#9aa1a8', cd: 0.6, bPillar: 0.575, cgZ: 0.27,
+    susp: { rest: 0.37, k: 42000, c: 3500, travel: 0.17 }, cgH: 0.53, maxSteer: 0.62, color: '#1f4a9c', cd: 0.6, bPillar: 0.575, cgZ: 0.27,
     profile: {
       bottom: [[0, 0.42], [0.04, 0.3], [0.1, 0.24], [0.9, 0.25], [0.96, 0.34], [1, 0.45]],
       belt: [[0, 0.62], [0.03, 0.72], [0.08, 0.8], [0.2, 0.86], [0.3, 0.92], [0.5, 0.96], [0.72, 0.98], [0.82, 1.0], [0.93, 0.99], [0.98, 0.93], [1, 0.8]],
@@ -147,11 +147,13 @@ export function carMaterials() {
     seat: new THREE.MeshStandardMaterial({ color: 0x232326, roughness: 0.8 }),
     hidden: new THREE.MeshBasicMaterial({ visible: false }),
     tonneau: new THREE.MeshStandardMaterial({ color: 0x1a1a1c, roughness: 0.75 }),
+    lens: new THREE.MeshPhysicalMaterial({ color: 0x3a0606, roughness: 0.08, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.3 }),
+    gloss: new THREE.MeshPhysicalMaterial({ color: 0x0c0c0d, roughness: 0.18, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05 }),
   };
   return SHARED;
 }
 export function makePaint(color) {
-  return new THREE.MeshPhysicalMaterial({ color: new THREE.Color(color), metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.1 });
+  return new THREE.MeshPhysicalMaterial({ color: new THREE.Color(color), metalness: 0.6, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.5 });
 }
 export function makeLightMats() {
   return {
@@ -364,10 +366,23 @@ export function buildCar(key, opts = {}) {
     const h = new THREE.Mesh(hlGeo, lights.head);
     h.position.set(s * (wF - spec.W * 0.13 * 0.55), headY, zF - 0.06);
     group.add(h);
-    // tail light strip
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(spec.W * 0.22, 0.09, 0.06), lights.tail);
-    tl.position.set(s * (wR - spec.W * 0.13), beltR - 0.1, zR + 0.03);
-    group.add(tl);
+    if (spec.L < 8) {
+      // modern tail lights: glossy dark-red lens with an L-shaped LED line that glows (brighter when braking)
+      const lw = spec.W * 0.27, lh = 0.13, ly = beltR - 0.1, lx = s * (wR - lw * 0.5 - 0.02);
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, 0.05), SM.lens);
+      lens.position.set(lx, ly, zR + 0.03);
+      group.add(lens);
+      const h1 = new THREE.Mesh(new THREE.BoxGeometry(lw * 0.86, 0.024, 0.02), lights.tail);
+      h1.position.set(lx, ly + lh * 0.22, zR - 0.002);
+      group.add(h1);
+      const v1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, lh * 0.78, 0.02), lights.tail);
+      v1.position.set(lx + s * lw * 0.42, ly, zR - 0.002);
+      group.add(v1);
+    } else {
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(spec.W * 0.22, 0.09, 0.06), lights.tail);
+      tl.position.set(s * (wR - spec.W * 0.13), beltR - 0.1, zR + 0.03);
+      group.add(tl);
+    }
     const rv = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.05), lights.rev);
     rv.position.set(s * (wR - spec.W * 0.27), beltR - 0.1, zR + 0.03);
     group.add(rv);
@@ -377,6 +392,29 @@ export function buildCar(key, opts = {}) {
     const ind2 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.05), s > 0 ? lights.indL : lights.indR);
     ind2.position.set(s * (wR - 0.06), beltR - 0.19, zR + 0.04);
     group.add(ind2);
+  }
+  if (spec.L < 6.5) {
+    // rear diffuser, twin exhaust tips and (on saloons/coupés) a small boot-lid spoiler
+    const by = body.bottomAt(0.985);
+    const dif = new THREE.Mesh(new THREE.BoxGeometry(spec.W * 0.74, 0.15, 0.1), SM.gloss);
+    dif.position.set(0, by + 0.07, zR + 0.06);
+    group.add(dif);
+    const exG = new THREE.CylinderGeometry(0.048, 0.048, 0.14, 16, 1, true).rotateX(Math.PI / 2);
+    for (const s of [1, -1]) for (const k of spec.cyl >= 6 ? [0, 1] : [0]) {
+      const ex = new THREE.Mesh(exG, SM.chrome);
+      ex.position.set(s * (spec.W * 0.28 + k * 0.11), by + 0.05, zR + 0.02);
+      group.add(ex);
+      const inner = new THREE.Mesh(new THREE.CircleGeometry(0.04, 14).rotateY(Math.PI), SM.under);
+      inner.position.set(s * (spec.W * 0.28 + k * 0.11), by + 0.05, zR - 0.045);
+      group.add(inner);
+    }
+    if (/sedan|sports|muscle/.test(key)) {
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(spec.W * 0.62, 0.025, 0.09), paint);
+      sp.position.set(0, beltR + 0.012, zR + 0.11);
+      sp.rotation.x = -0.18;
+      sp.castShadow = true;
+      group.add(sp);
+    }
   }
   // grille
   const grille = new THREE.Mesh(new THREE.BoxGeometry(spec.W * 0.42, Math.max(0.12, (beltF - body.bottomAt(0.02)) * 0.4), 0.05), SM.trim);
