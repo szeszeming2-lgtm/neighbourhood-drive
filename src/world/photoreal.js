@@ -37,9 +37,13 @@ const CUT_GLSL = `
     float hybD = distance(vPrW.xz, uPrHyb.xy);
     if (hybD < uPrHyb.z) {
       vec2 bUV = vec2(0.5 + (vPrW.x - uPrMaskBox.x) / uPrMaskBox.z, 0.5 - (vPrW.z - uPrMaskBox.y) / uPrMaskBox.z);
-      float bD = 1.4 / uPrMaskBox.z;
-      float bm = max(max(texture2D(uPrBMask, bUV).r, texture2D(uPrBMask, bUV + vec2(bD, 0.0)).r),
-                     max(max(texture2D(uPrBMask, bUV - vec2(bD, 0.0)).r, texture2D(uPrBMask, bUV + vec2(0.0, bD)).r), texture2D(uPrBMask, bUV - vec2(0.0, bD)).r));
+      // reach ~2.6 m past the mapped outline: Google's walls often sit a little outside it
+      float bD = 2.6 / uPrMaskBox.z, bE = 1.85 / uPrMaskBox.z;
+      float bm = texture2D(uPrBMask, bUV).r;
+      bm = max(bm, max(texture2D(uPrBMask, bUV + vec2(bD, 0.0)).r, texture2D(uPrBMask, bUV - vec2(bD, 0.0)).r));
+      bm = max(bm, max(texture2D(uPrBMask, bUV + vec2(0.0, bD)).r, texture2D(uPrBMask, bUV - vec2(0.0, bD)).r));
+      bm = max(bm, max(texture2D(uPrBMask, bUV + vec2(bE, bE)).r, texture2D(uPrBMask, bUV - vec2(bE, bE)).r));
+      bm = max(bm, max(texture2D(uPrBMask, bUV + vec2(bE, -bE)).r, texture2D(uPrBMask, bUV - vec2(bE, -bE)).r));
       if (bm > 0.5) {
         float hybE = smoothstep(uPrHyb.z - 12.0, uPrHyb.z, hybD);
         if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= hybE) discard;
