@@ -2,7 +2,7 @@
 // the business is in (above the ground floor, facing out), lit at night.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { facadeGlobals } from './buildings.js';
+import { facadeGlobals, hybridize } from './buildings.js';
 import { pointInPoly, hashStr } from '../util.js';
 
 const AMENITY = new Set(['restaurant', 'cafe', 'fast_food', 'bar', 'pub', 'bank', 'pharmacy', 'dentist', 'doctors', 'clinic', 'ice_cream',
@@ -73,8 +73,9 @@ function signMaterial(tex) {
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uNight = facadeGlobals.uNight;
     sh.fragmentShader = 'uniform float uNight;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= uNight * 0.9;');
+    hybridize(sh);
   };
-  m.customProgramCacheKey = () => 'sign-v1';
+  m.customProgramCacheKey = () => 'sign-v2';
   return m;
 }
 
@@ -181,7 +182,11 @@ export function buildSigns(entries, roadNear) {
   front.receiveShadow = true;
   front.userData.dataCat = 'real';
   group.add(front);
-  if (!MAT_PROTO) MAT_PROTO = new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.7, metalness: 0.2 });
+  if (!MAT_PROTO) {
+    MAT_PROTO = new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.7, metalness: 0.2 });
+    MAT_PROTO.onBeforeCompile = hybridize;
+    MAT_PROTO.customProgramCacheKey = () => 'signback-h1';
+  }
   const bg = mergeGeometries(backs);
   bg.userData.tile = true;
   const back = new THREE.Mesh(bg, MAT_PROTO);

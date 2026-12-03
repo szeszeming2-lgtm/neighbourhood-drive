@@ -48,7 +48,7 @@ const prKeys = {
 };
 const DEFAULTS = {
   quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
-  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: true,
+  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: true, prHybrid: true,
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
 const SAMPLES = [
@@ -482,6 +482,7 @@ function PhotorealSettings({ settings, setSettings }) {
         ${shared && html`<p className="note ok">On for everyone: this website shares its access, so there's nothing to paste. If it ever runs out for the month, add your own free token above.</p>`}
         ${!key && !shared && html`<p className="note warn">Paste a key to turn this on. Until then you get the normal map view.</p>`}
         <${Toggle} label="Clean streets" hint="Google's 3D turns real parked cars and people into melted lumps. This clears them off the roads and shows tidy 3D parked cars instead." value=${settings.prClean !== false} onChange=${(v) => setSettings({ prClean: v })} />
+        <${Toggle} label="Sharp buildings near you" hint="Up close Google's buildings look melted. This shows the game's own crisp buildings around your car and Google's real city further away." value=${settings.prHybrid !== false} onChange=${(v) => setSettings({ prHybrid: v })} />
         <details className="howto"><summary>How to get ${prov === 'ion' ? 'a free Cesium ion token' : 'a Google Maps API key'}</summary>
           ${prov === 'ion' ? html`
             <ol>
@@ -774,6 +775,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
   const [photo, setPhoto] = useState(!!game.photo);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [clean, setClean] = useState(game.photoClean !== false && settings.prClean !== false);
+  const [hyb, setHyb] = useState(game.photoHybrid !== false && settings.prHybrid !== false);
   const stats = game.mapStats();
   useEffect(() => game.on('photoreal', (on) => setPhoto(!!on)), [game]);
   const prProv = settings.photoreal && settings.photoreal !== 'off' ? settings.photoreal : prKeys.get('ion') ? 'ion' : prKeys.get('google') ? 'google' : null;
@@ -845,6 +847,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
             <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + '.') : 'Add a free Cesium ion token or a Google Maps API key under Graphics & world on the start screen first.'}
               value=${photo} onChange=${(v) => (prKey || !v) && !photoBusy && togglePhoto(v)} />
             ${photo && html`<${Toggle} label="Clean streets" hint="Clears Google's melted cars and people off the roads and shows tidy 3D parked cars instead" value=${clean} onChange=${(v) => { game.setPhotoClean(v); setClean(v); setSettings({ prClean: v }); }} />`}
+            ${photo && html`<${Toggle} label="Sharp buildings near you" hint="The game's crisp buildings around your car, Google's real city further away" value=${hyb} onChange=${(v) => { game.setPhotoHybrid(v); setHyb(v); setSettings({ prHybrid: v }); }} />`}
             <p className="hint">Frame rate: ${game.fps.toFixed(0)} fps. Resolution adapts automatically to keep driving smooth.</p>
           `}
           ${tab === 'data' && html`

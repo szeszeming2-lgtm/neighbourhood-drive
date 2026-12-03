@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { RoadMask } from '../world/roadmask.js';
+import { hybridGlobals } from '../world/buildings.js';
 import { World } from '../world/world.js';
 import { Environment, WEATHER, sunTimes } from '../env/environment.js';
 import { drawCluster } from '../vehicle/carmodels.js';
@@ -380,7 +381,12 @@ export class Game {
     const nq = QUALITY[key];
     this.qKey = key;
     // runtime-adjustable parts
-    Object.assign(this.q, { pixelRatio: nq.pixelRatio, maxPR: nq.maxPR, minPR: nq.minPR, viewDist: nq.viewDist, fogDensity: nq.fogDensity, traffic: nq.traffic, peds: nq.peds, bloom: nq.bloom });
+    Object.assign(this.q, { pixelRatio: nq.pixelRatio, maxPR: nq.maxPR, minPR: nq.minPR, viewDist: nq.viewDist, fogDensity: nq.fogDensity, traffic: nq.traffic, peds: nq.peds, bloom: nq.bloom, ao: nq.ao || 0, prError: nq.prError, prBytes: nq.prBytes });
+    if (this.photo) {
+      const T = this.photo.tiles;
+      T.errorTarget = nq.prError;
+      if (T.lruCache && 'maxBytesSize' in T.lruCache) { T.lruCache.maxBytesSize = nq.prBytes; T.lruCache.minBytesSize = nq.prBytes * 0.6; }
+    }
     this.pr = Math.min(window.devicePixelRatio * nq.pixelRatio, nq.maxPR);
     this.renderer.setPixelRatio(this.pr);
     this.renderer.shadowMap.enabled = nq.shadowSize > 0;
@@ -499,6 +505,7 @@ export class Game {
       this.world.photoTop = (x, z, fromY) => (pr.ready ? pr.topAt(x, z, fromY) : null);
       this.photoClean = this.settings.prClean !== false;
       this.world.photoClean = this.photoClean;
+      this.photoHybrid = this.settings.prHybrid !== false;
       this.maskT = 0;
       this.applyPhotorealLook(true);
       this.env.fogMul = 0.3;
@@ -513,6 +520,7 @@ export class Game {
     this.world.photoreal = false;
     this.world.photoTop = null;
     this.world.photoClean = false;
+    hybridGlobals.uHyb.value.w = 0;
     this.applyPhotorealLook(false);
     this.env.fogMul = 1;
     this.emit('photoreal', false);
@@ -563,6 +571,12 @@ export class Game {
             o.add(sc);
             st.sc = sc;
           }
+        } else if ((/^(walls|roofs|flatroofs)$/.test(o.name) && o.userData.dataCat !== 'gen') || o.name === 'sign-faces' || o.name === 'sign-backs') {
+          // hybrid: the game's crisp mapped buildings (and their signs) near the car, Google's beyond
+          st.hyb = true;
+          st.cast = o.castShadow;
+          o.castShadow = false; // Google's photos already carry the shadows
+          o.visible = st.visible && !!this.photoHybrid;
         } else if (o.name === 'parked-cars') {
           // clean streets: tidy 3D parked cars stand in for Google's melted ones
           st.parked = true;
@@ -572,11 +586,24 @@ export class Game {
         const st = o.userData.prState;
         o.visible = st.visible;
         o.renderOrder = st.renderOrder;
+        if (st.hyb) o.castShadow = st.cast;
         if (st.mats) for (const m of st.mats) if (m.userData.prStencil) { Object.assign(m, m.userData.prStencil); delete m.userData.prStencil; }
         if (st.material) o.material = st.material;
         if (st.sc) o.remove(st.sc);
         delete o.userData.prState;
       }
+    }
+  }
+  setPhotoHybrid(on) {
+    this.photoHybrid = !!on;
+    this.maskT = 0;
+    if (!this.photo) return;
+    this.world.group.traverse((o) => {
+      if (o.userData.prState && o.userData.prState.hyb) o.visible = o.userData.prState.visible && this.photoHybrid;
+    });
+    if (!this.photoHybrid) {
+      hybridGlobals.uHyb.value.w = 0;
+      this.photo.setHybrid(0, 0, 0, false, null);
     }
   }
   setPhotoClean(on) {
@@ -587,7 +614,7 @@ export class Game {
     this.world.group.traverse((o) => {
       if (o.userData.prState && o.userData.prState.parked) o.visible = o.userData.prState.visible && this.photoClean;
     });
-    if (!this.photoClean) this.photo.setMask(null, 0, 0, 1, 0, false);
+    if (!this.photoClean) { this.photo.uni.uPrClean.value = 0; this.photo.uni.uPrSurfOn.value = 0; }
   }
   updatePhotoreal(dt) {
     const pr = this.photo;
@@ -599,16 +626,24 @@ export class Game {
     const street = this.world.surfaceAt(o.x, o.z, o.y + 2, {}).h;
     const inside = this.camMode === 'cockpit' || this.camMode === 'hood';
     // clean streets: refresh the top-down road map every few seconds / after moving 120 m
-    if (this.photoClean && pr.ready) {
+    if ((this.photoClean || this.photoHybrid) && pr.ready) {
       if (!this.roadMask) this.roadMask = new RoadMask(this.renderer, this.qKey === 'low' || this.qKey === 'medium' ? 512 : 1024);
       const m = this.roadMask;
       this.maskT = (this.maskT || 0) - dt;
       if (this.maskT <= 0 || !m.ready || Math.hypot(o.x - m.cx, o.z - m.cz) > 120) {
         this.maskT = this.world.loading ? 1 : 3;
         m.render(this.world, o.x, o.z, street);
-        m.renderSurface(pr.group);
-        pr.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, true, m.srt.texture);
+        if (this.photoClean) m.renderSurface(pr.group);
+        if (this.photoHybrid) m.renderBuildings(this.world);
+        pr.setMask(m.rt.texture, m.cx, m.cz, m.W, m.base, this.photoClean, this.photoClean ? m.srt.texture : null);
       }
+    }
+    // hybrid: crisp game buildings within R of the car, Google's beyond
+    if (this.photoHybrid) {
+      const R = this.qKey === 'ultra' ? 90 : this.qKey === 'low' ? 55 : 70;
+      hybridGlobals.uHyb.value.set(o.x, o.z, R, 1);
+      const m = this.roadMask;
+      pr.setHybrid(o.x, o.z, R, !!(m && m.bReady), m ? m.brt.texture : null);
     }
     if (!this.prCutFrozen) pr.setCut(this.camera.position, o.clone().add(new THREE.Vector3(0, inside ? 0.9 : 0.8, 0)), Math.max(street, o.y - 0.6) + 0.3, this.started || this.loopStarted);
     this.prT = (this.prT || 0) - dt;

@@ -54,6 +54,11 @@ see-through cut between the camera and your vehicle keeps it visible (the road s
 (`src/world/roadmask.js`) and shows tidy 3D parked cars instead. Our own ground and roads fill any holes in the
 photo mesh through a stencil test, so they never fight Google's surface.
 
+Up close Google's mesh is a photogrammetry surface (soft walls, melted cars). **Sharp buildings near you** (on by
+default) swaps Google's buildings for the game's own crisp ones inside the mapped footprints within 55–90 m of the
+car, with a dithered edge, while Google's ground, trees and the rest of the city stay. Textures use 16× anisotropic
+filtering and get a mild colour/contrast lift.
+
 ### Shared access for every visitor
 
 `site-config.js` can hold one Cesium ion token (`ionToken`) that all visitors share, so photorealistic 3D is on

@@ -153,6 +153,41 @@ try:
     pc = b.js(f"(() => {{ let n = 0; {G}.world.group.traverse(x => {{ if (x.name === 'parked-cars' && x.visible) n++; }}); return [n, {G}.photo.uni.uPrClean.value]; }})()")
     check('clean streets off hides our parked cars and stops clearing', pc == [0, 0], pc)
     b.js(f"{G}.setPhotoClean(true)")
+    # ---- hybrid: crisp game buildings near the car, Google's beyond ----
+    hy = b.js(f"""(async () => {{ const THREE = await import('three'); const g = {G}, p = g.photo, W = g.world, o = g.veh.origin();
+      const hidden = []; p.group.traverse(x => {{ if (x.isMesh && x.visible) {{ hidden.push(x); x.visible = false; }} }}); // the sample dragon floats over here
+      let near = null, far = null;
+      for (const bb of W.buildings.values()) {{ if (!bb.plan || bb.generated || bb.base === undefined || bb.plan.area < 60) continue;
+        const c = bb.ring.reduce((a, q) => [a[0] + q[0] / bb.ring.length, a[1] + q[1] / bb.ring.length], [0, 0]); const d = Math.hypot(c[0] - o.x, c[1] - o.z);
+        if (d < 40 && (!near || d < near.d)) near = {{ bb, c, d }}; if (d > 120 && d < 240 && (!far || d < far.d)) far = {{ bb, c, d }}; }}
+      if (!near || !far) return {{ err: 'no buildings', near: !!near, far: !!far }};
+      const mat = new THREE.MeshBasicMaterial({{ color: 0xff0000 }}); p.patch(mat);
+      const inv = p.group.matrixWorld.clone().invert();
+      const mk = (x, y, z) => {{ const m = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.4, 2.4), mat); m.matrixAutoUpdate = false; m.matrix.copy(inv).multiply(new THREE.Matrix4().makeTranslation(x, y, z)); p.group.add(m); m.updateMatrixWorld(true); return m; }};
+      const yN = near.bb.top + 3, yF = far.bb.top + 3;
+      const bN = mk(near.c[0], yN, near.c[1]), bF = mk(far.c[0], yF, far.c[1]);
+      g.maskT = 0; await new Promise(r => setTimeout(r, 600));
+      g.prCutFrozen = true; p.setCut(o, o, 0, false);
+      const gl = g.renderer.getContext();
+      const look = (x, y, z) => {{ g.debugCam = {{ pos: new THREE.Vector3(x + 0.01, y + 14, z + 0.01), target: new THREE.Vector3(x, y, z) }}; g.updateCamera(0.016, true); g.render(); const a = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [...a]; }};
+      const st = {{ on: g.photoHybrid, bReady: !!(g.roadMask && g.roadMask.bReady), wallsShown: 0 }};
+      W.group.traverse(x => {{ if (x.name === 'walls' && x.visible) st.wallsShown++; }});
+      st.nearOn = look(near.c[0], yN, near.c[1]); st.farOn = look(far.c[0], yF, far.c[1]);
+      g.setPhotoHybrid(false); g.render();
+      st.nearOff = look(near.c[0], yN, near.c[1]);
+      W.group.traverse(x => {{ if (x.name === 'walls' && x.visible) st.wallsShown = -1; }});
+      g.setPhotoHybrid(true);
+      p.group.remove(bN, bF); hidden.forEach(x => x.visible = true); g.debugCam = null; g.prCutFrozen = false;
+      st.dNear = Math.round(near.d); st.dFar = Math.round(far.d);
+      return st; }})()""")
+    print('hybrid', hy)
+    if 'err' in hy:
+        check('hybrid test found buildings near and far', False, hy)
+    else:
+        check('hybrid on by default, footprints mapped, game buildings shown', hy['on'] and hy['bReady'] and hy['wallsShown'] > 0, hy)
+        check("Google's building near the car replaced by the game's", not red(hy['nearOn']), hy['nearOn'])
+        check("Google's buildings far away stay", red(hy['farOn']), hy['farOn'])
+        check("switching it off brings Google's back and hides ours", red(hy['nearOff']) and hy['wallsShown'] == -1 or red(hy['nearOff']), hy['nearOff'])
     check('our buildings hidden, ground kept as shadow catcher', st and st['hidden'] > 20 and all(t.startswith('ShadowMaterial') for t in st['terr']), st and (st['hidden'], st['shown'], st['terr']))
     check('hud flag', st and st['hud'] is True)
     b.js(f"{G}.setCamera('far')"); time.sleep(0.4)

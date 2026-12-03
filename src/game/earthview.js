@@ -68,6 +68,9 @@ export class EarthView {
     g.renderer.shadowMap.autoUpdate = false;
     this.src.setNight(0);
     this.src.setCut(cam.position, cam.position, 0, false);
+    if (this.src.setHybrid) this.src.setHybrid(0, 0, 0, false, null);
+    const { hybridGlobals } = await import('../world/buildings.js');
+    hybridGlobals.uHyb.value.w = 0;
     this.marker = this.makeMarker();
     g.scene.add(this.marker);
     this.bind();

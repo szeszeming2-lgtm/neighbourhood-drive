@@ -7,6 +7,21 @@ import { cleanRing, polyArea, polyCentroid, minAreaRect, insetPolygon, polySelfI
 
 export const facadeGlobals = { uNight: { value: 0 } };
 
+// Hybrid photorealistic mode: the game's own buildings are drawn only near the car (Google's beyond).
+// uHyb = (carX, carZ, radius, on). The 12 m dithered edge is the exact complement of the photo shader's.
+export const hybridGlobals = { uHyb: { value: new THREE.Vector4(0, 0, 0, 0) } };
+export function hybridize(sh) {
+  sh.uniforms.uHyb = hybridGlobals.uHyb;
+  sh.vertexShader = 'varying vec3 vHybW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (m) => m + '\n  vHybW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = 'uniform vec4 uHyb;\nvarying vec3 vHybW;\n' + sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (m) => m + `
+  if (uHyb.w > 0.5) {
+    float hybD = distance(vHybW.xz, uHyb.xy);
+    float hybE = smoothstep(uHyb.z - 12.0, uHyb.z, hybD);
+    if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < hybE) discard;
+  }
+`);
+}
+
 const HOUSE = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'residential', 'cabin', 'farm', 'hut', 'static_caravan', 'villa', 'duplex', 'townhouse']);
 const SMALL = new Set(['garage', 'shed', 'carport', 'garages', 'kiosk', 'hut', 'greenhouse', 'storage_tank', 'toilets']);
 
@@ -116,10 +131,15 @@ vec3 facade(vec3 col){
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = fRough;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = fMetal;')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fEmis;');
+    hybridize(sh);
   };
-  walls.customProgramCacheKey = () => 'facade-v2';
+  walls.customProgramCacheKey = () => 'facade-v3';
   const roof = new THREE.MeshStandardMaterial({ map: shingleTex(), vertexColors: true, roughness: 0.92 });
   const flat = new THREE.MeshStandardMaterial({ map: flatRoofTex(), vertexColors: true, roughness: 0.95 });
+  roof.onBeforeCompile = hybridize;
+  roof.customProgramCacheKey = () => 'roof-h1';
+  flat.onBeforeCompile = hybridize;
+  flat.customProgramCacheKey = () => 'flat-h1';
   MATS = { walls, roof, flat };
   return MATS;
 }
@@ -174,8 +194,9 @@ export function roofImageryMaterial(base, imgTex, minX, minZ, size) {
     diffuseColor.rgb = im * mix(1.0, d, 0.75) * 1.08;
   }`)
       .replace('#include <color_fragment>', '');
+    hybridize(sh);
   };
-  m.customProgramCacheKey = () => 'roof-img-v2';
+  m.customProgramCacheKey = () => 'roof-img-v3';
   m.userData.tileMat = true;
   return m;
 }

@@ -31,6 +31,21 @@ const CUT_GLSL = `
     float prR = mix(0.7, 2.6, prT);
     if (length(vPrW - prQ) < prR && vPrW.y > max(uPrGround, prQ.y - prR * 0.5)) discard;
   }
+  // Hybrid: near the car, Google's (melted) buildings give way to the game's crisp ones inside the
+  // mapped footprints; a dithered 12 m edge that exactly complements the game buildings' own fade
+  if (uPrHyb.w > 0.5) {
+    float hybD = distance(vPrW.xz, uPrHyb.xy);
+    if (hybD < uPrHyb.z) {
+      vec2 bUV = vec2(0.5 + (vPrW.x - uPrMaskBox.x) / uPrMaskBox.z, 0.5 - (vPrW.z - uPrMaskBox.y) / uPrMaskBox.z);
+      float bD = 1.4 / uPrMaskBox.z;
+      float bm = max(max(texture2D(uPrBMask, bUV).r, texture2D(uPrBMask, bUV + vec2(bD, 0.0)).r),
+                     max(max(texture2D(uPrBMask, bUV - vec2(bD, 0.0)).r, texture2D(uPrBMask, bUV + vec2(0.0, bD)).r), texture2D(uPrBMask, bUV - vec2(0.0, bD)).r));
+      if (bm > 0.5) {
+        float hybE = smoothstep(uPrHyb.z - 12.0, uPrHyb.z, hybD);
+        if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= hybE) discard;
+      }
+    }
+  }
   // Clean streets: on the carriageway, drop everything between 0.35 m and 4.5 m above the road
   // (Google's melted parked cars, people, bins). The road surface and anything higher stay.
   if (uPrClean > 0.5) {
@@ -171,6 +186,8 @@ export class Photoreal {
       uPrSurf: { value: null },
       uPrSurfOn: { value: 0 },
       uPrGrade: { value: new THREE.Vector3(1.14, 1.07, 1.05) }, // saturation, contrast (gamma), gain
+      uPrHyb: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uPrBMask: { value: null },
     };
     this.topCache = new Map();
     this.topCacheT = 0;
@@ -186,7 +203,7 @@ export class Photoreal {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = 'varying vec3 vPrW;\n' + sh.vertexShader.replace(/#include\s*<project_vertex>/, (inc) => inc + '\n  vPrW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = 'varying vec3 vPrW;\nuniform vec3 uPrCam;\nuniform vec3 uPrCar;\nuniform float uPrGround;\nuniform float uPrCut;\n' +
-        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\nuniform sampler2D uPrSurf;\nuniform float uPrSurfOn;\nuniform vec3 uPrGrade;\n' +
+        'uniform sampler2D uPrMask;\nuniform vec4 uPrMaskBox;\nuniform float uPrClean;\nuniform sampler2D uPrSurf;\nuniform float uPrSurfOn;\nuniform vec3 uPrGrade;\nuniform vec4 uPrHyb;\nuniform sampler2D uPrBMask;\n' +
         sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, (head) => PR_FUNCS + head + CUT_GLSL)
           // Google's photos are flat and hazy: a touch more colour and contrast
           .replace(/#include\s*<opaque_fragment>/, (inc) => inc + `
@@ -203,6 +220,10 @@ export class Photoreal {
     m.stencilFunc = THREE.AlwaysStencilFunc;
     m.stencilZPass = THREE.ReplaceStencilOp;
     m.needsUpdate = true;
+  }
+  setHybrid(x, z, r, on, bmask) {
+    this.uni.uPrHyb.value.set(x, z, r, on && bmask ? 1 : 0);
+    this.uni.uPrBMask.value = bmask || null;
   }
   setMask(tex, cx, cz, W, base, on, surf = null) {
     this.uni.uPrMask.value = tex;
