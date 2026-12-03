@@ -11,6 +11,7 @@ def check(name, cond, info=''):
     if not cond: fails.append(name)
 try:
     b.wait("[...document.querySelectorAll('button')].some(x => x.textContent.includes('Cesium ion'))", 30)
+    b.js("performance.setResourceTimingBufferSize(20000)")  # default 250 entries fills up with map tiles
     check('settings show photoreal section', b.js("!!document.querySelector('.photoreal')"))
     click_text(b, 'Cesium ion (free)'); time.sleep(0.3)
     check('key box + guide appear', b.js("!!document.querySelector('.key-row input') && !!document.querySelector('.howto')"))
