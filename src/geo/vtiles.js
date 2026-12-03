@@ -214,7 +214,7 @@ async function getTile(x, y, signal) {
       if (r.status === 204 || r.status === 404) { tileCache.set(k, {}); return {}; }
       if (!r.ok) throw new Error('tile ' + r.status);
       const buf = new Uint8Array(await r.arrayBuffer());
-      const L = decodeMVT(buf, new Set(['transportation', 'transportation_name', 'building', 'landuse', 'landcover', 'park', 'water', 'waterway']));
+      const L = decodeMVT(buf, new Set(['transportation', 'transportation_name', 'building', 'landuse', 'landcover', 'park', 'water', 'waterway', 'poi']));
       tileCache.set(k, L);
       return L;
     } catch (e) {
@@ -233,7 +233,7 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus, opts =
   for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
   let done = 0;
   const tiles = await Promise.all(jobs.map(([x, y]) => getTile(x, y, signal).then((t) => { onStatus?.({ done: ++done, total: jobs.length }); return [x, y, t]; })));
-  const ways = [], rels = [];
+  const ways = [], rels = [], nodes = [];
   const n = 2 ** Z;
   for (const [tx, ty, L] of tiles) {
     const key = tx + '/' + ty;
@@ -339,6 +339,17 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus, opts =
     polys('landcover', (p) => (p.class === 'wood' ? { natural: 'wood' } : p.class === 'grass' ? { landuse: 'grass' } : p.class === 'sand' ? { natural: 'sand' } : p.class === 'farmland' ? { landuse: 'farmland' } : null));
     polys('park', () => ({ leisure: 'park' }));
     polys('water', (p) => (p.class === 'ocean' ? { natural: 'water', sea: 'yes' } : oceanOnly || p.class === 'swimming_pool' ? null : { natural: 'water' }));
+    // named businesses (for shop signs)
+    if (L.poi && !oceanOnly) {
+      const E = L.poi.extent, tl = toLocal(E);
+      for (const f of L.poi.features) {
+        if (f.type !== 1 || !f.props.name || !f.rings.length) continue;
+        const q = f.rings[0][0];
+        if (q[0] < 0 || q[1] < 0 || q[0] > E || q[1] > E) continue;
+        const [x, z] = tl(q);
+        nodes.push({ id: -(synth++), tags: { name: String(f.props.name), 'nd:poi': String(f.props.class || 'shop'), 'nd:poisub': String(f.props.subclass || '') }, x, z, src: 'tiles' });
+      }
+    }
     if (L.waterway && !oceanOnly) {
       const E = L.waterway.extent, tl = toLocal(E);
       for (const f of L.waterway.features) {
@@ -347,5 +358,5 @@ export async function fetchVectorArea(bbox, proj, seen, signal, onStatus, opts =
       }
     }
   }
-  return { ways, nodes: [], rels };
+  return { ways, nodes, rels };
 }

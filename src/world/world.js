@@ -1,6 +1,7 @@
 // World manager: data loading, tile building, streaming, collisions, queries.
 import * as THREE from 'three';
-import { Projector, countryRules, fetchOverpass, parseOSM, Elevation } from '../geo/geo.js';
+import { Projector, countryRules, fetchOverpass, fetchPOIs, parseOSM, Elevation } from '../geo/geo.js';
+import { signOf, buildSigns } from './signs.js';
 import { fetchVectorArea } from '../geo/vtiles.js';
 import { RoadNetwork, isRoadWay, SPLAT_SERVICE } from './roads.js';
 import { buildRoadMeshes } from './roadmesh.js';
@@ -40,6 +41,8 @@ export class World {
     this.treeRows = new Map();
     this.bHash = new SpatialHash(40); // building centroids
     this.bPoly = new SpatialHash(24); // building polygons
+    this.pois = new Map(); // named businesses for shop signs
+    this.poiAbort = new AbortController();
     this.colliders = new SpatialHash(12);
     this.group = new THREE.Group();
     this.group.name = 'world';
@@ -82,6 +85,8 @@ export class World {
       if (res.j) {
         this.mode = 'overpass';
         const d = parseOSM(res.j, this.proj);
+        // shop and office names arrive in the background and become signs when they land
+        fetchPOIs(bbox, this.proj, this.poiAbort.signal).then((nodes) => !this.disposed && this.addPOIs(nodes, true)).catch(() => {});
         // Overpass only has coastlines as lines; take sea outlines from the vector tiles
         try {
           const sea = await fetchVectorArea(bbox, this.proj, this.oceanSeen, signal, null, { oceanOnly: true });
@@ -177,6 +182,7 @@ export class World {
   ingest(d) {
     let added = this.net.addData(d.ways, d.nodes);
     for (const n of d.nodes) if (!this.nodes.has(n.id)) this.nodes.set(n.id, n);
+    this.addPOIs(d.nodes, false);
     for (const w of d.ways) {
       const t = w.tags;
       if (t.natural === 'coastline') this.coast = true;
@@ -458,6 +464,8 @@ export class World {
       });
     }
     group.add(bm.group);
+    t.blds = blds;
+    this.buildTileSigns(t, group);
     t.colliderItems = [];
     for (const s of bm.colliders) this.addSeg(t, s);
     await budget.tick();
@@ -540,6 +548,8 @@ export class World {
   recountStats() {
     const s = { roadsKm: 0, buildings: 0, buildingsTagged: 0, genBuildings: 0, trees: 0, imgTrees: 0, imagery: 0, genTrees: 0, signals: 0, lamps: 0, genLamps: 0, parks: 0, parking: 0, water: 0 };
     for (const t of this.tiles.values()) if (t.stats) for (const k in s) s[k] += t.stats[k] || 0;
+    s.signs = 0;
+    for (const t of this.tiles.values()) s.signs += t.signCount || 0;
     this.stats = s;
   }
 
@@ -763,6 +773,7 @@ export class World {
         if (o.geometry && o.geometry.userData.tile) o.geometry.dispose();
         if (o.isInstancedMesh) o.dispose();
         if (o.material && o.material.userData && o.material.userData.tileMat) o.material.dispose();
+        if (o.name === 'sign-faces' && o.material.map) o.material.map.dispose();
         if (o.name === 'terrain') {
           o.material.dispose();
           if (o.userData.splat) o.userData.splat.dispose();
@@ -779,6 +790,8 @@ export class World {
     t.group = null;
     t.built = false;
     t.props = null;
+    t.signs = null;
+    t.signCount = 0;
     t.lamps = [];
   }
 
@@ -852,6 +865,75 @@ export class World {
     for (const t of tiles) {
       if (!t.built) await this.buildTile(t);
     }
+  }
+  // ---------- shop signs ----------
+  addPOIs(nodes, refresh) {
+    const touched = new Set();
+    for (const n of nodes) {
+      if (this.pois.has(n.id) || n.x === undefined) continue;
+      const s = signOf(n.tags);
+      if (!s) continue;
+      const p = { x: n.x, z: n.z, s, host: null };
+      this.pois.set(n.id, p);
+      if (refresh) {
+        const h = this.hostOf(p);
+        if (h) touched.add(h.tile);
+      }
+    }
+    for (const k of touched) {
+      const t = this.tiles.get(k);
+      if (t && t.built && t.blds) this.buildTileSigns(t);
+    }
+  }
+  // The mapped building a business is in (or right next to); never a generated house.
+  hostOf(p) {
+    if (p.host) return p.host;
+    let best = null, bd = 14;
+    this.bPoly.query(p.x - 14, p.z - 14, p.x + 14, p.z + 14, (b) => {
+      if (b.generated || !b.ring) return;
+      if (pointInPoly(p.x, p.z, b.ring)) { best = b; bd = -1; return; }
+      if (bd < 0) return;
+      for (let i = 0; i < b.ring.length; i++) {
+        const a = b.ring[i], c = b.ring[(i + 1) % b.ring.length];
+        const d = segDist(p.x, p.z, a[0], a[1], c[0], c[1]).d;
+        if (d < bd) { bd = d; best = b; }
+      }
+    });
+    if (best) p.host = best;
+    return best;
+  }
+  buildTileSigns(t, grp = t.group) {
+    if (!grp) return;
+    const entries = [];
+    const owned = new Set();
+    for (const b of t.blds || []) {
+      if (b.generated) continue;
+      const s = signOf(b.tags);
+      if (!s) continue;
+      const c = polyCentroid(b.ring);
+      entries.push({ s, x: c[0], z: c[1], b, own: true });
+      owned.add(b.id + '|' + s.text);
+    }
+    for (const p of this.pois.values()) {
+      if (p.x < t.minX - 20 || p.x > t.minX + T + 20 || p.z < t.minZ - 20 || p.z > t.minZ + T + 20) continue;
+      const b = this.hostOf(p);
+      if (!b || b.tile !== t.key || b.base === undefined || owned.has(b.id + '|' + p.s.text)) continue;
+      entries.push({ s: p.s, x: p.x, z: p.z, b });
+    }
+    if (t.signs) {
+      grp.remove(t.signs);
+      t.signs.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (o.name === 'sign-faces') { o.material.map?.dispose(); o.material.dispose(); } } });
+      t.signs = null;
+    }
+    const g = buildSigns(entries, (x, z) => this.net.nearestEdge(x, z, 40, (e) => e.kind !== 'service' && e.kind !== 'footway'));
+    t.signCount = g ? g.userData.count : 0;
+    if (g) {
+      grp.add(g);
+      t.signs = g;
+      grp.userData.prDone = false; // photoreal mode hides these too
+      if (this.dataViewHook) this.dataViewHook(g);
+    }
+    this.stats.signs = [...this.tiles.values()].reduce((n, x) => n + (x.signCount || 0), 0);
   }
   refreshNeighbourRoads(newTiles) {
     for (const o of this.tiles.values()) {
@@ -1059,6 +1141,8 @@ export class World {
     return tmin;
   }
   dispose() {
+    this.disposed = true;
+    this.poiAbort.abort();
     for (const t of this.tiles.values()) this.unloadTile(t);
     if (this.sea) this.group.remove(this.sea);
   }

@@ -215,6 +215,8 @@ export class Environment {
     this.day = day;
     this.night = 1 - smoothstep(-0.12, 0.04, sinEl);
     const golden = smoothstep(0.45, 0.04, sinEl) * day;
+    this.golden = golden;
+    this.overcast = Math.min(1, W.dark || 0);
     // sky uniforms
     for (const s of [this.sky, this.envSky]) {
       const u = s.material.uniforms;

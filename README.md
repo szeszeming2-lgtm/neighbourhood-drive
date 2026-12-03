@@ -25,6 +25,7 @@ connection is required (the map data is online anyway).
 | Traffic signals, stop/give-way signs, speed limits, crossings, mapped trees, street lamps, hydrants | OpenStreetMap | real |
 | Ground height | Terrain Tiles on AWS (Terrarium, SRTM/USGS…) | real (smoothed) |
 | Ground and roof colours, tree positions | Esri World Imagery aerial photo (toggle) | real photo; trees placed where it shows canopies |
+| Shop, café, office and clinic signs (names and position in the building) | OpenStreetMap business nodes/tags (fetched in the background; OpenFreeMap POIs in backup mode) | real names; sign style and exact spot generated |
 | Window/door/garage styles, colours, untagged heights and roofs | simulator | generated |
 | Sidewalks where untagged, street & yard trees, extra lamps, driveways, parked cars, traffic, pedestrians | simulator | generated |
 | Houses where the map has streets but no building outlines (toggle) | simulator | generated |
@@ -52,6 +53,14 @@ see-through cut between the camera and your vehicle keeps it visible (the road s
 **Clean streets** (on by default) clears everything 0.35–4.5 m above the carriageway using a top-down road map
 (`src/world/roadmask.js`) and shows tidy 3D parked cars instead. Our own ground and roads fill any holes in the
 photo mesh through a stencil test, so they never fight Google's surface.
+
+## Buildings
+
+Facade styles (shader in `src/world/buildings.js`): siding, brick, render, glass office, industrial, shopfront,
+garage, and brick ground floor with siding above (common for small suburban shops/offices and some houses).
+Right-angled L/T/U footprints get overlapping hip roofs on their maximal rectangles (`rectCover`); roofs take their
+colour from the aerial photo (blurred, tree-tops removed) with shingle rows on top. Businesses from OpenStreetMap
+become signs on the street-facing wall above the ground floor, lit at night (`src/world/signs.js`).
 
 ## Earth view
 
@@ -96,6 +105,8 @@ python3 tests/boat1.py               # speedboat on Sydney Harbour
 python3 tests/live1.py               # smoke test of the published site
 python3 tests/photo1.py              # photorealistic 3D pipeline with a public 3D Tiles sample (no key)
 python3 tests/photo2.py              # photorealistic 3D settings, key kept local, refused key falls back
+python3 tests/signs1.py              # shop signs with real names (Notting Hill), brick+siding style
+python3 tests/look_photo.py          # drone-angle golden-hour screenshot of a brick+siding building
 python3 tests/earth1.py              # Earth view: globe, drag, zoom, search, pick, fly home, drive somewhere new
 python3 tests/look.py                # screenshots: street, aerial, junction, night, rain, golden hour, cockpit
 ```

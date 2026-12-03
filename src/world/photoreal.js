@@ -224,11 +224,19 @@ export class Photoreal {
     if (!m.color || !m.userData.baseColor) return;
     const k = lerp(1, 0.16, this.night);
     m.color.copy(m.userData.baseColor).multiplyScalar(k);
+    // golden hour: the photos were taken around midday, so warm them like low evening sun
+    const w = this.warm || 0;
+    if (w > 0.01) m.color.multiply(new THREE.Color(lerp(1, 1.08, w), lerp(1, 0.9, w), lerp(1, 0.7, w)));
+    // overcast / rain: flatter and a little grey
+    const o = this.dull || 0;
+    if (o > 0.01) m.color.multiplyScalar(lerp(1, 0.82, o)).lerp(new THREE.Color(0.55, 0.57, 0.6).multiplyScalar(k), 0.12 * o);
     if (this.night > 0.2) m.color.lerp(new THREE.Color(0.05, 0.07, 0.14).multiplyScalar(k), 0.25 * this.night);
   }
-  setNight(n) {
-    if (Math.abs(n - this.night) < 0.01) return;
+  setNight(n, warm = 0, dull = 0) {
+    if (Math.abs(n - this.night) < 0.01 && Math.abs(warm - (this.warm || 0)) < 0.01 && Math.abs(dull - (this.dull || 0)) < 0.01) return;
     this.night = n;
+    this.warm = warm;
+    this.dull = dull;
     for (const m of this.mats) this.tint(m);
   }
   // Height of the photo mesh at (x, z) in local metres, or null. With `near`, the surface closest to that

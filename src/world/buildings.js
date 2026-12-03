@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { GeoBuf } from './geobuf.js';
 import { shingleTex, flatRoofTex } from './textures.js';
-import { cleanRing, polyArea, polyCentroid, minAreaRect, insetPolygon, polySelfIntersects, mulberry32, idSeed, clamp } from '../util.js';
+import { cleanRing, polyArea, polyCentroid, minAreaRect, insetPolygon, polySelfIntersects, mulberry32, idSeed, clamp, pointInPoly } from '../util.js';
 
 export const facadeGlobals = { uNight: { value: 0 } };
 
@@ -37,21 +37,27 @@ vec3 facade(vec3 col){
   float garU = vFac2.x, fh = vFac2.y, L = vFac2.z;
   float u = vUvF.x, v = vUvF.y;
   fRough = 0.88; fMetal = 0.0; fEmis = vec3(0.0);
-  // wall material pattern
+  // wall material pattern (style 7 = brick ground floor with siding above, white trim between)
   float fwV = fwidth(v), fwU = fwidth(u);
-  if (style < 0.5) { float l = fract(v / 0.21); col *= mix(0.86 + 0.14 * smoothstep(0.0, 0.2, l), 0.93, smoothstep(0.035, 0.09, fwV)); }
-  else if (style < 1.5) {
+  bool mixed = style > 6.5;
+  float st = style;
+  if (mixed) {
+    if (v < fh + 0.02) { col = vec3(0.52, 0.28, 0.2) * (0.82 + 0.3 * seed); st = 1.0; } else st = 0.0;
+  }
+  if (st < 0.5) { float l = fract(v / 0.21); col *= mix(0.86 + 0.14 * smoothstep(0.0, 0.2, l), 0.93, smoothstep(0.035, 0.09, fwV)); }
+  else if (st < 1.5) {
     float row = floor(v / 0.077); float off = mod(row, 2.0) * 0.115;
     float bu = fract((u + off) / 0.23), bv = fract(v / 0.077);
     float bh = h12(vec2(floor((u + off) / 0.23), row) + seed * 17.0);
     float mortar = max(step(bu, 0.05), step(bv, 0.13));
     float far = smoothstep(0.022, 0.055, max(fwU, fwV));
     col *= mix(mix(0.78 + 0.34 * bh, 1.45, mortar), 0.97 + 0.08 * h12(vec2(floor(u / 0.9), floor(v / 0.45)) + seed), far);
-  } else if (style > 3.5 && style < 4.5) { col *= mix(0.9 + 0.1 * sin(u * 25.13), 0.9, smoothstep(0.04, 0.1, fwU)); fMetal = 0.25; fRough = 0.6; }
+  } else if (st > 3.5 && st < 4.5) { col *= mix(0.9 + 0.1 * sin(u * 25.13), 0.9, smoothstep(0.04, 0.1, fwU)); fMetal = 0.25; fRough = 0.6; }
   else { col *= 0.95 + 0.08 * h12(floor(vec2(u, v) * 6.0)); }
+  if (mixed && abs(v - fh - 0.06) < 0.1) col = vec3(0.9, 0.89, 0.85);
   // foundation band
-  if (v < 0.32 && style < 3.0) col = vec3(0.42, 0.41, 0.39) * (0.9 + 0.1 * h12(floor(vec2(u, v) * 9.0)));
-  bool house = style < 2.5;
+  if (v < 0.32 && (style < 3.0 || mixed)) col = vec3(0.42, 0.41, 0.39) * (0.9 + 0.1 * h12(floor(vec2(u, v) * 9.0)));
+  bool house = style < 2.5 || mixed;
   float nb = floor(L / (style > 2.5 && style < 3.5 ? 1.5 : (house ? 3.4 : 3.0)));
   if (nb < 1.0 || v > eave - 0.25 || v < 0.0) return col;
   float bay = L / nb;
@@ -74,8 +80,8 @@ vec3 facade(vec3 col){
     return vec3(0.86, 0.86, 0.84) * (0.86 + 0.14 * smoothstep(0.0, 0.08, pnl)) * (0.95 + 0.05 * step(0.5, fract(u * 2.0)));
   }
   if (fi < 1.0 && ((doorU > 0.0 && abs(u - doorU) < 1.4) || (garU > 0.0 && abs(u - garU) < 2.1))) return col;
-  bool shop = style > 4.5 && style < 5.5 && fi < 1.0;
-  bool garage = style > 5.5;
+  bool shop = ((style > 4.5 && style < 5.5) || (mixed && seed > 0.45)) && fi < 1.0;
+  bool garage = style > 5.5 && style < 6.5;
   if (garage) return col;
   float wx0, wx1, wy0, wy1;
   if (shop) { wx0 = 0.06; wx1 = 0.94; wy0 = 0.04; wy1 = 0.72; }
@@ -111,7 +117,7 @@ vec3 facade(vec3 col){
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = fMetal;')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fEmis;');
   };
-  walls.customProgramCacheKey = () => 'facade-v1';
+  walls.customProgramCacheKey = () => 'facade-v2';
   const roof = new THREE.MeshStandardMaterial({ map: shingleTex(), vertexColors: true, roughness: 0.92 });
   const flat = new THREE.MeshStandardMaterial({ map: flatRoofTex(), vertexColors: true, roughness: 0.95 });
   MATS = { walls, roof, flat };
@@ -156,13 +162,20 @@ export function roofImageryMaterial(base, imgTex, minX, minZ, size) {
       .replace('#include <common>', '#include <common>\nvarying vec3 vRW; uniform sampler2D uImg; uniform vec2 uMin; uniform float uSize;')
       .replace('#include <map_fragment>', `#include <map_fragment>
   {
-    vec3 im = texture2D(uImg, (vRW.xz - uMin) / uSize).rgb;
-    float d = clamp(diffuseColor.r / 0.45, 0.7, 1.3);
-    diffuseColor.rgb = im * mix(1.0, d, 0.35) * 1.05;
+    // the roof's real colour from the aerial photo, averaged (a blurred lookup drops tree tops,
+    // shadows and cars), with crisp shingle rows from the texture on top
+    vec2 iuv = (vRW.xz - uMin) / uSize;
+    vec3 im = texture2D(uImg, iuv, 3.0).rgb * 0.7 + texture2D(uImg, iuv).rgb * 0.3;
+    float lum = dot(im, vec3(0.3, 0.55, 0.15));
+    if (im.g > im.r * 1.08 && im.g > im.b) im = mix(im, vec3(lum * 1.05, lum * 0.98, lum * 0.92), 0.75); // leaves, not roof
+    im = mix(vec3(lum), im, 0.85);
+    im = clamp(im, vec3(0.07), vec3(0.62));
+    float d = clamp(diffuseColor.r / 0.45, 0.55, 1.45);
+    diffuseColor.rgb = im * mix(1.0, d, 0.75) * 1.08;
   }`)
       .replace('#include <color_fragment>', '');
   };
-  m.customProgramCacheKey = () => 'roof-img-v1';
+  m.customProgramCacheKey = () => 'roof-img-v2';
   m.userData.tileMat = true;
   return m;
 }
@@ -199,6 +212,8 @@ export function planBuilding(b, rules, lat) {
   let shape = t['roof:shape'] || '';
   if (!shape) {
     if (houseLike || small || type === 'church' || type === 'chapel') shape = rnd() < (rules.wideSuburbs ? 0.5 : 0.65) ? 'gabled' : 'hipped';
+    // low suburban shops and offices often have shingled hip roofs
+    else if (rules.wideSuburbs && area < 2500 && (num(t['building:levels']) || 2) <= 3 && !/industrial|warehouse|apartments|school|hospital/.test(type) && rnd() < 0.55) shape = 'hipped';
     else shape = 'flat';
     if (small && area < 18) shape = rnd() < 0.5 ? 'flat' : 'gabled';
   }
@@ -217,12 +232,13 @@ export function planBuilding(b, rules, lat) {
   if (type === 'garage' || type === 'garages' || type === 'carport') style = 6;
   else if (industrial) style = 4;
   else if (type === 'office' && levels >= 5 && rnd() < 0.6) style = 3;
-  else if (type === 'retail' || type === 'commercial' || type === 'supermarket' || t.shop) style = 5;
-  else if (houseLike) style = rules.wideSuburbs ? (rnd() < 0.72 ? 0 : 1) : rnd() < 0.55 ? 2 : 1;
+  else if (type === 'retail' || type === 'commercial' || type === 'supermarket' || t.shop || t.office || t.healthcare) style = levels <= 3 && rnd() < 0.45 ? 7 : 5;
+  else if (houseLike) style = rules.wideSuburbs ? (levels >= 2 && rnd() < 0.22 ? 7 : rnd() < 0.72 ? 0 : 1) : rnd() < 0.55 ? 2 : 1;
   else style = rnd() < 0.5 ? 1 : 2;
   if (t['building:material'] === 'brick') style = style === 6 ? 6 : 1;
   let wallCol;
-  if (style === 0) wallCol = SIDING[Math.floor(rnd() * SIDING.length)];
+  if (style === 7) wallCol = ['#d9c9a3', '#cdbb94', '#e3d6b5', '#c9c2b0', '#e8e2d2', '#bfb59c'][Math.floor(rnd() * 6)];
+  else if (style === 0) wallCol = SIDING[Math.floor(rnd() * SIDING.length)];
   else if (style === 1) wallCol = BRICK[Math.floor(rnd() * BRICK.length)];
   else if (style === 2) wallCol = RENDER[Math.floor(rnd() * RENDER.length)];
   else if (style === 3) wallCol = '#8a99a6';
@@ -292,9 +308,15 @@ export function buildBuildings(list, net, heightAt, rules, lat, genDriveways) {
     const mr = minAreaRect(ring);
     const rect = mr && P.area / (mr.hu * mr.hv * 4) > 0.82 && ring.length <= 12;
     if (P.shape !== 'flat' && rect) roof = { kind: P.shape, mr };
-    else if (P.shape !== 'flat') roof = { kind: 'inset' };
+    else if (P.shape !== 'flat') {
+      // L / T / U footprints: overlapping hip roofs on maximal rectangles (real cross-hipped look)
+      const rs = mr && rectCover(ring, mr);
+      roof = rs && rs.length >= 2 ? { kind: 'multi', rects: rs } : { kind: 'inset' };
+    }
     const pitch = 0.62 + P.seed * 0.18;
     b.top = eave + (P.shape === 'flat' ? 0.05 : Math.min(4.5, (mr ? mr.hv : 4) * pitch));
+    b.base = base;
+    b.eave = eave;
     // ---- walls ----
     const bottom = Math.min(gMin, base) - 0.8;
     for (let i = 0; i < ring.length; i++) {
@@ -341,7 +363,11 @@ export function buildBuildings(list, net, heightAt, rules, lat, genDriveways) {
     }
     const rcol = [P.roofCol.r, P.roofCol.g, P.roofCol.b];
     let done = false;
-    if (roof && roof.kind !== 'inset') done = pitchedRoof(RF, W, roof.kind, roof.mr, eave, pitch, rcol, wcol, P, base, b.generated);
+    if (roof && roof.kind === 'multi') {
+      let all = true;
+      for (const r of roof.rects) all = pitchedRoof(RF, W, 'hipped', r, eave, pitch, rcol, wcol, P, base, b.generated) && all;
+      done = all && !roof.rects.partial;
+    } else if (roof && roof.kind !== 'inset') done = pitchedRoof(RF, W, roof.kind, roof.mr, eave, pitch, rcol, wcol, P, base, b.generated);
     else if (roof && roof.kind === 'inset') done = insetRoof(RF, ring, eave, pitch, rcol);
     if (!done) flatRoof(P.shape === 'flat' ? RF : b.generated ? flatGR : flatR, ring, b.inners || [], eave, rcol);
   }
@@ -420,6 +446,86 @@ function wallTri(W, a, b, c, col, P, base, gen) {
   // add both windings (we don't know which side is outside cheaply)
   W.tri(i0, i1, i2);
   W.tri(i3, i5, i4);
+}
+
+// Cover a right-angled (rectilinear) footprint with its maximal rectangles, in the frame of its
+// minimum-area rectangle. Returns minAreaRect-style objects (u = long axis) or null.
+export function rectCover(ring, mr) {
+  const { ux, uz } = mr;
+  const pts = ring.map(([x, z]) => [x * ux + z * uz, -x * uz + z * ux]);
+  const n = pts.length;
+  if (n < 6 || n > 40) return null;
+  // right-angled, allowing short angled bits (chamfered corners, bay windows) up to 15% of the outline
+  let per = 0, diag = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const du = Math.abs(b[0] - a[0]), dv = Math.abs(b[1] - a[1]), L = Math.hypot(du, dv);
+    per += L;
+    if (L > 0.4 && Math.min(du, dv) / L > 0.12) {
+      if (L > 4) return null;
+      diag += L;
+    }
+  }
+  if (diag > per * 0.15) return null;
+  const snap = (arr) => {
+    const out = [];
+    const xs = [...arr].sort((p, q) => p - q);
+    for (const x of xs) if (!out.length || x - out[out.length - 1] > 1.5) out.push(x); // jogs under 1.5 m are ignored
+    out[out.length - 1] = xs[xs.length - 1]; // keep the true outer edge
+    return out;
+  };
+  const us = snap(pts.map((p) => p[0])), vs = snap(pts.map((p) => p[1]));
+  if (us.length > 9 || vs.length > 9 || us.length < 2 || vs.length < 2) return null;
+  const nu = us.length - 1, nv = vs.length - 1;
+  const inside = [];
+  for (let i = 0; i < nu; i++) {
+    inside.push([]);
+    for (let j = 0; j < nv; j++) inside[i].push(pointInPoly((us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2, pts));
+  }
+  const full = (i0, i1, j0, j1) => {
+    if (i0 < 0 || j0 < 0 || i1 >= nu || j1 >= nv) return false;
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) if (!inside[i][j]) return false;
+    return true;
+  };
+  const rects = [];
+  for (let i0 = 0; i0 < nu; i0++) for (let i1 = i0; i1 < nu; i1++) for (let j0 = 0; j0 < nv; j0++) for (let j1 = j0; j1 < nv; j1++) {
+    if (!full(i0, i1, j0, j1)) continue;
+    if (full(i0 - 1, i1, j0, j1) || full(i0, i1 + 1, j0, j1) || full(i0, i1, j0 - 1, j1) || full(i0, i1, j0, j1 + 1)) continue;
+    rects.push([i0, i1, j0, j1]);
+  }
+  // fewest rectangles that still cover the footprint: greedy, biggest new coverage first
+  const cellArea = (i, j) => (us[i + 1] - us[i]) * (vs[j + 1] - vs[j]);
+  const covered = new Set();
+  const pick = [];
+  let left = 0;
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) if (inside[i][j]) left += cellArea(i, j);
+  const total = left;
+  while (left > total * 0.06 && pick.length < 5) {
+    let best = null, gain = 0;
+    for (const r of rects) {
+      let g = 0;
+      for (let i = r[0]; i <= r[1]; i++) for (let j = r[2]; j <= r[3]; j++) if (!covered.has(i * 16 + j)) g += cellArea(i, j);
+      if (g > gain) { gain = g; best = r; }
+    }
+    if (!best) break;
+    pick.push(best);
+    for (let i = best[0]; i <= best[1]; i++) for (let j = best[2]; j <= best[3]; j++) {
+      if (!covered.has(i * 16 + j)) { covered.add(i * 16 + j); left -= cellArea(i, j); }
+    }
+  }
+  if (left > total * 0.06 || pick.length < 2) return null;
+  const out = [];
+  for (const [i0, i1, j0, j1] of pick) {
+    const cu = (us[i0] + us[i1 + 1]) / 2, cv = (vs[j0] + vs[j1 + 1]) / 2;
+    let hu = (us[i1 + 1] - us[i0]) / 2, hv = (vs[j1 + 1] - vs[j0]) / 2;
+    if (Math.min(hu, hv) < 1.4) continue;
+    let rux = ux, ruz = uz;
+    if (hv > hu) { [hu, hv] = [hv, hu]; rux = -uz; ruz = ux; }
+    out.push({ cx: cu * ux - cv * uz, cz: cu * uz + cv * ux, ux: rux, uz: ruz, hu, hv });
+  }
+  if (out.length < 2) return null;
+  out.partial = left > 0.5; // a sliver isn't covered: draw a flat roof underneath too
+  return out;
 }
 
 function pitchedRoof(RF, W, kind, mr, eave, pitch, col, wcol, P, base, gen) {

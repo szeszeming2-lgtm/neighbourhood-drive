@@ -601,7 +601,7 @@ export class Game {
         const g = this.kind === 'boat' ? v.waterY ?? o.y : street;
         if (pr.align(o.x, o.z, g, this.prSnap)) this.prSnap = false;
       }
-      pr.setNight((this.env.night || 0) * 0.9);
+      pr.setNight((this.env.night || 0) * 0.9, this.env.golden || 0, this.env.overcast || 0);
     }
   }
   setDataView(on) {

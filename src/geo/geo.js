@@ -171,6 +171,25 @@ export function overpassQuery(b) {
 out geom qt;`;
 }
 
+// Named businesses for shop signs: asked for separately, after the map, so it never slows the drive.
+export function poiQuery(b) {
+  const bb = `(${b.s.toFixed(6)},${b.w.toFixed(6)},${b.n.toFixed(6)},${b.e.toFixed(6)})`;
+  return `[out:json][timeout:20];
+(
+  node["shop"]${bb};
+  node["amenity"~"^(restaurant|cafe|fast_food|bar|pub|bank|pharmacy|dentist|doctors|clinic|ice_cream|veterinary|library|post_office|cinema|theatre|nightclub|childcare)$"]${bb};
+  node["healthcare"]${bb};
+  node["office"]["name"]${bb};
+  node["craft"]["name"]${bb};
+  node["tourism"~"^(hotel|motel|guest_house|hostel)$"]${bb};
+);
+out qt;`;
+}
+export async function fetchPOIs(bbox, proj, signal) {
+  const j = await fetchOverpass(bbox, { signal, timeoutMs: 25000, query: poiQuery(bbox), tries: 1 });
+  return parseOSM(j, proj).nodes;
+}
+
 export class MapDataError extends Error {}
 
 // Test-only: a local caching proxy can be supplied with ?op=http://localhost:PORT/ (localhost only).
@@ -256,14 +275,14 @@ function hedged(order, q, signal, onStatus, timeoutMs, round) {
   });
 }
 
-export async function fetchOverpass(bbox, { signal, onStatus, timeoutMs = 50000 } = {}) {
-  const q = overpassQuery(bbox);
+export async function fetchOverpass(bbox, { signal, onStatus, timeoutMs = 50000, query = null, tries = 3 } = {}) {
+  const q = query || overpassQuery(bbox);
   let order = DEV_OP ? [DEV_OP] : [...ENDPOINTS];
   let pref = null;
   try { pref = sessionStorage.getItem('nd.op'); } catch (e) { /* ignore */ }
   if (!DEV_OP && pref && order.includes(pref)) order = [pref, ...order.filter((x) => x !== pref)];
   let lastErr = null;
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < tries; round++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
       return await hedged(order, q, signal, onStatus, timeoutMs, round);
