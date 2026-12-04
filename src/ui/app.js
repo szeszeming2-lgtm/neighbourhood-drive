@@ -787,6 +787,21 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
   useEffect(() => game.on('photoreal', (on) => setPhoto(!!on)), [game]);
   const prProv = settings.photoreal && settings.photoreal !== 'off' ? settings.photoreal : prKeys.get('ion') ? 'ion' : prKeys.get('google') ? 'google' : null;
   const prKey = prKeys.get(prProv);
+  const [keyProv, setKeyProv] = useState(prProv === 'google' ? 'google' : 'ion');
+  const [keyText, setKeyText] = useState('');
+  // paste a key in the pause menu and switch Google's 3D on with it straight away
+  const useKey = async () => {
+    const k = keyText.trim();
+    if (!k || photoBusy) return;
+    prKeys.set(keyProv, k);
+    setKeyText('');
+    setSettings({ photoreal: keyProv });
+    if (game.photo) game.disablePhotoreal();
+    setPhotoBusy(true);
+    const ok = await game.enablePhotoreal(keyProv, k);
+    setPhotoBusy(false);
+    setPhoto(ok);
+  };
   const togglePhoto = async (on) => {
     if (!on) {
       game.disablePhotoreal();
@@ -851,8 +866,17 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               <${Seg} value=${q} options=${Object.entries(QUALITY).map(([k, x]) => [k, x.label])} onChange=${(v) => { game.setQuality(v); setQ(v); setSettings({ quality: v }); }} />
               <small className="hint">${QDESC[q]} Tree density and terrain detail apply to newly loaded areas.</small>
             </div>
-            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + '.') : 'Add a free Cesium ion token or a Google Maps API key under Graphics & world on the start screen first.'}
+            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + '.') : 'Add a free Cesium ion token or a Google Maps API key in the box below first.'}
               value=${photo} onChange=${(v) => (prKey || !v) && !photoBusy && togglePhoto(v)} />
+            <details className="howto pr-keybox" open=${!prKey}>
+              <summary>${prKey ? 'Change your key' : 'Add your key here'}</summary>
+              <div className="field" style=${{ marginTop: '10px' }}><${Seg} value=${keyProv} options=${[['ion', 'Cesium ion token'], ['google', 'Google Maps API key']]} onChange=${setKeyProv} /></div>
+              <div className="key-row">
+                <input type="password" aria-label=${PR_LABEL[keyProv]} placeholder=${'Paste your ' + PR_LABEL[keyProv]} value=${keyText} autoComplete="off" spellCheck="false" onInput=${(e) => setKeyText(e.target.value)} />
+                <button className="btn small primary" disabled=${!keyText.trim() || photoBusy} onClick=${useKey}>Use it</button>
+              </div>
+              <small className="hint">Saved only in this browser and sent only to ${keyProv === 'google' ? 'Google' : 'Cesium and Google'}. Never paste it anywhere public.</small>
+            </details>
             ${photo && html`<${Toggle} label="Clean streets" hint="Clears Google's melted cars and people off the roads and shows tidy 3D parked cars instead" value=${clean} onChange=${(v) => { game.setPhotoClean(v); setClean(v); setSettings({ prClean: v }); }} />`}
             ${photo && html`<${Toggle} label="Sharp buildings near you" hint="The game's crisp buildings around your car, Google's real city further away" value=${hyb} onChange=${(v) => { game.setPhotoHybrid(v); setHyb(v); setSettings({ prHybrid: v }); }} />`}
             <p className="hint">Frame rate: ${game.fps.toFixed(0)} fps. Resolution adapts automatically to keep driving smooth.</p>

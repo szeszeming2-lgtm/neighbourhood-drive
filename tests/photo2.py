@@ -52,6 +52,19 @@ try:
     print(st2)
     check('toggle with bad key stays off with message', not st2['photo'] and not st2['checked'] and st2['toast'] and 'normal map' in st2['toast'], st2)
     b.shot(f'{OUT}/pr_pause.png')
+    # key box in the pause menu: pick Cesium, paste, "Use it"
+    check('pause menu has a key box', b.js("!!document.querySelector('.pr-keybox input')"))
+    b.js("document.querySelector('.pr-keybox').open = true"); time.sleep(0.2)
+    b.js("[...document.querySelectorAll('.pr-keybox .seg button')].find(x => x.textContent.includes('Cesium')).click()"); time.sleep(0.2)
+    b.js("document.querySelector('.pr-keybox input').focus()")
+    b.call('Input.insertText', text='fake-ion-token-for-tests')
+    time.sleep(0.2)
+    b.js("[...document.querySelectorAll('.pr-keybox button')].find(x => x.textContent.includes('Use it')).click()")
+    b.wait(f"{G}.toast && {G}.toast.text && {G}.toast.text.includes('Cesium ion')", 30)
+    st3 = b.js(f"({{ photo: !!{G}.photo, toast: {G}.toast && {G}.toast.text, saved: localStorage.getItem('nd.prkey.ion'), boxEmpty: document.querySelector('.pr-keybox input').value === '' }})")
+    print(st3)
+    check('key box saves the key in this browser and tries it', st3['saved'] == 'fake-ion-token-for-tests' and st3['boxEmpty'], st3)
+    check('refused key from the key box: clear message, normal map', not st3['photo'] and 'refused the token' in (st3['toast'] or ''), st3['toast'])
     errs = [l for l in b.logs if l.startswith('EXC')]
     check('no exceptions', not errs, errs[:4])
 finally:
