@@ -48,7 +48,7 @@ const prKeys = {
 };
 const DEFAULTS = {
   quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
-  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: true, prHybrid: true,
+  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: false, prHybrid: false,
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
 const SAMPLES = [
@@ -81,6 +81,13 @@ const I = {
 export function App() {
   const [settings, setSettingsRaw] = useState(() => {
     const s = { ...DEFAULTS, ...store.get('nd.settings.v1', {}) };
+    // Google's 3D is shown exactly as Google makes it unless someone turns the extras on again
+    if (!store.get('nd.pr.exact.v1', false)) {
+      s.prClean = false;
+      s.prHybrid = false;
+      store.set('nd.pr.exact.v1', true);
+      store.set('nd.settings.v1', s);
+    }
     // the first time a shared token appears, switch photorealistic 3D on once (visitors can turn it off)
     if (SITE_ION && !store.get('nd.site.ion.on', false)) {
       if (!s.photoreal || s.photoreal === 'off') s.photoreal = 'ion';
@@ -481,8 +488,8 @@ function PhotorealSettings({ settings, setSettings }) {
         </div>
         ${shared && html`<p className="note ok">On for everyone: this website shares its access, so there's nothing to paste. If it ever runs out for the month, add your own free token above.</p>`}
         ${!key && !shared && html`<p className="note warn">Paste a key to turn this on. Until then you get the normal map view.</p>`}
-        <${Toggle} label="Clean streets" hint="Google's 3D turns real parked cars and people into melted lumps. This clears them off the roads and shows tidy 3D parked cars instead." value=${settings.prClean !== false} onChange=${(v) => setSettings({ prClean: v })} />
-        <${Toggle} label="Sharp buildings near you" hint="Up close Google's buildings look melted. This shows the game's own crisp buildings around your car and Google's real city further away." value=${settings.prHybrid !== false} onChange=${(v) => setSettings({ prHybrid: v })} />
+        <${Toggle} label="Clean streets" hint="Google's 3D turns real parked cars and people into melted lumps. This clears them off the roads and shows tidy 3D parked cars instead." value=${settings.prClean === true} onChange=${(v) => setSettings({ prClean: v })} />
+        <${Toggle} label="Sharp buildings near you" hint="Up close Google's buildings look melted. This shows the game's own crisp buildings around your car and Google's real city further away." value=${settings.prHybrid === true} onChange=${(v) => setSettings({ prHybrid: v })} />
         <details className="howto"><summary>How to get ${prov === 'ion' ? 'a free Cesium ion token' : 'a Google Maps API key'}</summary>
           ${prov === 'ion' ? html`
             <ol>
@@ -774,8 +781,8 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
   const [q, setQ] = useState(game.qKey);
   const [photo, setPhoto] = useState(!!game.photo);
   const [photoBusy, setPhotoBusy] = useState(false);
-  const [clean, setClean] = useState(game.photoClean !== false && settings.prClean !== false);
-  const [hyb, setHyb] = useState(game.photoHybrid !== false && settings.prHybrid !== false);
+  const [clean, setClean] = useState(!!game.photoClean);
+  const [hyb, setHyb] = useState(!!game.photoHybrid);
   const stats = game.mapStats();
   useEffect(() => game.on('photoreal', (on) => setPhoto(!!on)), [game]);
   const prProv = settings.photoreal && settings.photoreal !== 'off' ? settings.photoreal : prKeys.get('ion') ? 'ion' : prKeys.get('google') ? 'google' : null;

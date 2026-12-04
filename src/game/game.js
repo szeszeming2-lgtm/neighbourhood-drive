@@ -503,9 +503,10 @@ export class Game {
       this.scene.add(pr.group);
       this.world.photoreal = true;
       this.world.photoTop = (x, z, fromY) => (pr.ready ? pr.topAt(x, z, fromY) : null);
-      this.photoClean = this.settings.prClean !== false;
+      // shown exactly as Google makes it unless the extras are switched on
+      this.photoClean = this.settings.prClean === true;
       this.world.photoClean = this.photoClean;
-      this.photoHybrid = this.settings.prHybrid !== false;
+      this.photoHybrid = this.settings.prHybrid === true;
       this.maskT = 0;
       this.applyPhotorealLook(true);
       this.env.fogMul = 0.3;

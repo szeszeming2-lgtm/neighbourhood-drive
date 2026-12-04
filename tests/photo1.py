@@ -19,7 +19,9 @@ try:
     ok = b.js(f"{G}.enablePhotoreal('url', {json.dumps(SAMPLE)})")
     print('enable ->', ok, round(time.time() - t0, 1), 's')
     check('photoreal starts', ok is True)
-    b.js(f"{G}.setPhotoHybrid(false)")  # the hybrid replaces everything near the car; it has its own checks below
+    st0 = b.js(f"({{ clean: {G}.photoClean, hyb: {G}.photoHybrid }})")
+    check("Google's 3D shown exactly as Google makes it by default (no extras)", st0 == {'clean': False, 'hyb': False}, st0)
+    b.js(f"{G}.setPhotoHybrid(false); {G}.setPhotoClean(true)")  # the extras have their own checks below
     time.sleep(3)
     st = b.js(f"""(() => {{ const g = {G}, p = g.photo; if (!p) return null;
       const THREE = p.group.matrixWorld.constructor; 
@@ -187,7 +189,7 @@ try:
     if 'err' in hy:
         check('hybrid test found buildings near and far', False, hy)
     else:
-        check('hybrid on by default, game buildings and trees shown near the car', hy['on'] and hy['R'] > 30 and hy['wallsShown'] > 0 and hy['treesHyb'] > 0, hy)
+        check('hybrid (when on): game buildings and trees shown near the car', hy['on'] and hy['R'] > 30 and hy['wallsShown'] > 0 and hy['treesHyb'] > 0, hy)
         check("Google's building near the car replaced by the game's", not red(hy['nearOn']), hy['nearOn'])
         check("Google's buildings far away stay", red(hy['farOn']), hy['farOn'])
         check("switching it off brings Google's back and hides ours", red(hy['nearOff']) and hy['wallsShown'] == -1 or red(hy['nearOff']), hy['nearOff'])
