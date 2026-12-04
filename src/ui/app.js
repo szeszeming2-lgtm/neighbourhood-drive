@@ -7,6 +7,7 @@ import { QUALITY, suggestedQuality, isTouchDevice } from '../game/quality.js';
 import { WEATHER } from '../env/environment.js';
 import { CarPreview } from './preview.js';
 import { clamp } from '../util.js';
+import { HOSTED, hostSend, takeHandoff, validPlace } from './host.js';
 
 const html = htm.bind(React.createElement);
 
@@ -29,18 +30,25 @@ const store = {
 };
 // Photorealistic 3D keys: kept only in this browser's storage and sent only to Google / Cesium.
 const PR_LABEL = { google: 'Google Maps API key', ion: 'Cesium ion token' };
-// A token the website owner put in site-config.js: shared by every visitor (Cesium ion only).
-const SITE_ION = typeof (window.ND_SITE || {}).ionToken === 'string' ? window.ND_SITE.ionToken.trim() : '';
+// Keys from site-config.js. On GitHub Pages: a Cesium ion token the website owner shares with every
+// visitor. Inside REALITY AI: the user's own keys from REALITY AI's Settings → API keys (the only place
+// keys are managed there, so keys saved in this game's own storage are ignored).
+const siteStr = (k) => (typeof (window.ND_SITE || {})[k] === 'string' ? window.ND_SITE[k].trim() : '');
+const SITE_ION = siteStr('ionToken');
+const SITE_GOOGLE = HOSTED ? siteStr('googleKey') : '';
+const SITE_PROV = SITE_ION ? 'ion' : SITE_GOOGLE ? 'google' : null;
 const prKeys = {
-  // the visitor's own key, else the site's shared one
+  // the visitor's own key, else the site's one
   get(p) {
-    return prKeys.own(p) || (p === 'ion' ? SITE_ION : '');
+    return prKeys.own(p) || (p === 'ion' ? SITE_ION : p === 'google' ? SITE_GOOGLE : '');
   },
   own(p) {
+    if (HOSTED) return '';
     try { return (p && p !== 'off' && localStorage.getItem('nd.prkey.' + p)) || ''; } catch (e) { return ''; }
   },
+  // the website owner's shared token (never in REALITY AI: there the keys are the user's own)
   shared(p) {
-    return p === 'ion' && !!SITE_ION && !prKeys.own(p);
+    return !HOSTED && p === 'ion' && !!SITE_ION && !prKeys.own(p);
   },
   set(p, v) {
     try { v ? localStorage.setItem('nd.prkey.' + p, v) : localStorage.removeItem('nd.prkey.' + p); } catch (e) { /* private mode */ }
@@ -48,7 +56,7 @@ const prKeys = {
 };
 const DEFAULTS = {
   quality: suggestedQuality(), vehicle: 'sedan', color: null, traffic: 1, peds: true, terrain: true, imagery: true, fillHouses: true, units: 'auto',
-  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_ION ? 'ion' : 'off', prClean: false, prHybrid: false,
+  weather: 'clear', startHour: 'day', cycle: true, steering: 'wheel', season: 'summer', volume: 0.8, photoreal: SITE_PROV || 'off', prClean: false, prHybrid: false,
 };
 const COLOURS = ['#b3121a', '#e9e9e6', '#151517', '#9aa1a8', '#2f6fb0', '#1f3d2b', '#f2b705', '#e66a1f', '#5b2a86', '#7d8b6a', '#c9b48f', '#0e8f8a'];
 const SAMPLES = [
@@ -89,9 +97,9 @@ export function App() {
       store.set('nd.settings.v1', s);
     }
     // the first time a shared token appears, switch photorealistic 3D on once (visitors can turn it off)
-    if (SITE_ION && !store.get('nd.site.ion.on', false)) {
-      if (!s.photoreal || s.photoreal === 'off') s.photoreal = 'ion';
-      store.set('nd.site.ion.on', true);
+    if (SITE_PROV && !store.get('nd.site.' + SITE_PROV + '.on', false)) {
+      if (!s.photoreal || s.photoreal === 'off') s.photoreal = SITE_PROV;
+      store.set('nd.site.' + SITE_PROV + '.on', true);
     }
     return s;
   });
@@ -180,6 +188,31 @@ export function App() {
     setScreen('home');
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   }, [teardown]);
+
+  // Inside REALITY AI: drive the place it hands over (its map pin or the map centre).
+  const hostDrive = useCallback(async (raw) => {
+    const p = validPlace(raw);
+    if (!p) return;
+    teardown();
+    setOverlay(null);
+    setPlace({ label: p.main || 'Selected spot', main: p.main || 'Selected spot', sub: p.sub, area: '', lat: p.lat, lon: p.lon, cc: '' });
+    setStatus({ step: 'data', detail: 'Finding the place…' });
+    setScreen('loading');
+    let full = await reverseGeocode(p.lat, p.lon).catch(() => null);
+    full = full || { label: '', main: '', sub: '', area: '', cc: '', kind: '' };
+    // keep REALITY AI's name for the spot; the reverse lookup adds the country (which side of the road)
+    explore({ ...full, lat: p.lat, lon: p.lon, main: p.main || full.main, sub: p.sub || full.sub, label: p.main ? [p.main, p.sub].filter(Boolean).join(', ') : full.label });
+  }, [explore, teardown]);
+  const hostDriveRef = useRef(hostDrive);
+  hostDriveRef.current = hostDrive;
+  useEffect(() => {
+    if (!HOSTED) return;
+    window.__ndHost = { drive: (p) => hostDriveRef.current(p) };
+    const p = takeHandoff();
+    if (p) hostDriveRef.current(p);
+    hostSend('ready');
+    return () => { delete window.__ndHost; };
+  }, []);
 
   // keep the "ready" numbers fresh while surrounding areas stream in
   useEffect(() => {
@@ -341,7 +374,7 @@ function Home({ settings, setSettings, onExplore }) {
       <div className="home-bg"><div className="grid"></div><div className="glow"></div></div>
       <header className="brand">
         <div className="logo"><span className="logo-mark"></span>Neighbourhood<b>Drive</b></div>
-        <div className="tag">Virtual driving simulator</div>
+        ${HOSTED ? html`<button className="btn small" onClick=${() => hostSend('close')}><${Icon} d=${I.map} size=${16} /> Back to the map</button>` : html`<div className="tag">Virtual driving simulator</div>`}
       </header>
       <section className="hero">
         <h1>Drive your own streets.</h1>
@@ -463,12 +496,20 @@ function SettingsPanel({ settings, setSettings }) {
       <${PhotorealSettings} settings=${settings} setSettings=${setSettings} />
     </div>`;
 }
+// Inside REALITY AI the keys live in its Settings → API keys, not in this game.
+function HostKeysNote({ has, label }) {
+  return html`
+    <div className=${'note host-keys ' + (has ? 'ok' : 'warn')}>
+      <p>${has ? 'Using ' + (label ? 'your ' + label : 'your key') + ' from REALITY AI.' : 'No ' + (label || 'key') + ' yet. Keys for this game are added in REALITY AI → Settings → API keys.'}</p>
+      <button className="btn small primary" onClick=${() => hostSend('open-keys')}>Open API keys</button>
+    </div>`;
+}
 function PhotorealSettings({ settings, setSettings }) {
   const prov = settings.photoreal || 'off';
   const [key, setKey] = useState(() => prKeys.own(prov));
   const [show, setShow] = useState(false);
   useEffect(() => setKey(prKeys.own(prov)), [prov]);
-  const shared = prov === 'ion' && !!SITE_ION && !key;
+  const shared = prKeys.shared(prov) && !key;
   const save = (v) => {
     setKey(v);
     prKeys.set(prov, v.trim());
@@ -478,8 +519,12 @@ function PhotorealSettings({ settings, setSettings }) {
     <div className="field photoreal">
       <span className="fl">Photorealistic 3D <small className="badge">Google Earth look</small></span>
       <${Seg} value=${prov} options=${[['off', 'Off'], ['ion', 'Cesium ion (free)'], ['google', 'Google key']]} onChange=${(v) => setSettings({ photoreal: v })} />
-      <small className="hint">Real 3D buildings, trees and ground made from Google's aerial photos, like the 3D view in Google Maps. Needs your own key. It is saved only in this browser and sent only to ${prov === 'google' ? 'Google' : 'Cesium and Google'}, which also see which area's 3D tiles are downloaded (never the address you typed).</small>
-      ${prov !== 'off' && html`
+      <small className="hint">Real 3D buildings, trees and ground made from Google's aerial photos, like the 3D view in Google Maps. Needs your own key. ${HOSTED ? 'It comes from REALITY AI and is' : 'It is saved only in this browser and'} sent only to ${prov === 'google' ? 'Google' : 'Cesium and Google'}, which also see which area's 3D tiles are downloaded (never the address you typed).</small>
+      ${prov !== 'off' && HOSTED && html`
+        <${HostKeysNote} has=${!!prKeys.get(prov)} label=${PR_LABEL[prov]} />
+        <${Toggle} label="Clean streets" hint="Google's 3D turns real parked cars and people into melted lumps. This clears them off the roads and shows tidy 3D parked cars instead." value=${settings.prClean === true} onChange=${(v) => setSettings({ prClean: v })} />
+        <${Toggle} label="Sharp buildings near you" hint="Up close Google's buildings look melted. This shows the game's own crisp buildings around your car and Google's real city further away." value=${settings.prHybrid === true} onChange=${(v) => setSettings({ prHybrid: v })} />`}
+      ${prov !== 'off' && !HOSTED && html`
         <div className="key-row">
           <input type=${show ? 'text' : 'password'} aria-label=${PR_LABEL[prov]} placeholder=${(SITE_ION && prov === 'ion' ? 'Optional: your own ' : 'Paste your ') + PR_LABEL[prov]} value=${key} autoComplete="off" spellCheck="false"
             onInput=${(e) => save(e.target.value)} />
@@ -866,9 +911,9 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
               <${Seg} value=${q} options=${Object.entries(QUALITY).map(([k, x]) => [k, x.label])} onChange=${(v) => { game.setQuality(v); setQ(v); setSettings({ quality: v }); }} />
               <small className="hint">${QDESC[q]} Tree density and terrain detail apply to newly loaded areas.</small>
             </div>
-            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + '.') : 'Add a free Cesium ion token or a Google Maps API key in the box below first.'}
+            <${Toggle} label=${photoBusy ? 'Photorealistic 3D — loading…' : 'Photorealistic 3D (Google Earth look)'} hint=${prKey ? "Google's real 3D photo mesh instead of the map-built city. Uses " + (prKeys.shared(prProv) ? "this website's shared access." : 'your ' + PR_LABEL[prProv] + (HOSTED ? ' from REALITY AI.' : '.')) : HOSTED ? 'Add a free Cesium ion token or a Google Maps API key in REALITY AI → Settings → API keys first.' : 'Add a free Cesium ion token or a Google Maps API key in the box below first.'}
               value=${photo} onChange=${(v) => (prKey || !v) && !photoBusy && togglePhoto(v)} />
-            <details className="howto pr-keybox" open=${!prKey}>
+            ${HOSTED ? html`<${HostKeysNote} has=${!!prKey} />` : html`<details className="howto pr-keybox" open=${!prKey}>
               <summary>${prKey ? 'Change your key' : 'Add your key here'}</summary>
               <div className="field" style=${{ marginTop: '10px' }}><${Seg} value=${keyProv} options=${[['ion', 'Cesium ion token'], ['google', 'Google Maps API key']]} onChange=${setKeyProv} /></div>
               <div className="key-row">
@@ -876,7 +921,7 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
                 <button className="btn small primary" disabled=${!keyText.trim() || photoBusy} onClick=${useKey}>Use it</button>
               </div>
               <small className="hint">Saved only in this browser and sent only to ${keyProv === 'google' ? 'Google' : 'Cesium and Google'}. Never paste it anywhere public.</small>
-            </details>
+            </details>`}
             ${photo && html`<${Toggle} label="Clean streets" hint="Clears Google's melted cars and people off the roads and shows tidy 3D parked cars instead" value=${clean} onChange=${(v) => { game.setPhotoClean(v); setClean(v); setSettings({ prClean: v }); }} />`}
             ${photo && html`<${Toggle} label="Sharp buildings near you" hint="The game's crisp buildings around your car, Google's real city further away" value=${hyb} onChange=${(v) => { game.setPhotoHybrid(v); setHyb(v); setSettings({ prHybrid: v }); }} />`}
             <p className="hint">Frame rate: ${game.fps.toFixed(0)} fps. Resolution adapts automatically to keep driving smooth.</p>
@@ -906,7 +951,10 @@ function PauseMenu({ game, settings, setSettings, onResume, onMap, onExit }) {
             <p className="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>${stats.source === 'tiles' ? html` · Tiles: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © OpenMapTiles` : ''} · Elevation: Terrain Tiles on AWS${stats.imagery ? ' · Imagery © Esri, Maxar, Earthstar Geographics' : ''}${photo ? ' · Photorealistic 3D: Google' + (game.photo && game.photo.attributions() ? ' (' + game.photo.attributions() + ')' : '') : ''}</p>
           `}
         </div>
-        <div className="modal-foot"><button className="btn ghost" onClick=${onExit}>Exit to menu</button></div>
+        <div className="modal-foot">
+          ${HOSTED && html`<button className="btn" onClick=${() => hostSend('close')}><${Icon} d=${I.map} size=${18} /> Back to the REALITY AI map</button>`}
+          <button className="btn ghost" onClick=${onExit}>${HOSTED ? 'Drive somewhere else' : 'Exit to menu'}</button>
+        </div>
       </div>
     </div>`;
 }
